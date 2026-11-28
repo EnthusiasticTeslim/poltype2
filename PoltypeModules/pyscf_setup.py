@@ -276,12 +276,15 @@ def basis_for(basis, iodinebasis, mol):
     return basis
 
 
-def write_density_job(poltype, jobfile, xyzfile, fchkfile, method, basis, iodinebasis, mol, charge):
+def write_density_job(poltype, jobfile, xyzfile, fchkfile, method, basis, iodinebasis, mol, charge,
+                      task='density', **extra):
 
     """
     Write the job file of a gas phase single point that writes the density
-    to a Gaussian style fchk file (task "density" of pyscf_driver.py).
-    Used for the DMA single point: GDMA reads the fchk file.
+    to a Gaussian style fchk file (task "density" of pyscf_driver.py), or
+    that also evaluates the ESP on a grid (task "esp").
+    Used for the DMA single point (GDMA reads the fchk file) and the ESP
+    single point.
 
     Inputs:
         -   jobfile: job file to write; the job runs in its directory (string)
@@ -290,13 +293,16 @@ def write_density_job(poltype, jobfile, xyzfile, fchkfile, method, basis, iodine
         -   method, basis, iodinebasis: QM level (string)
         -   mol: openbabel molecule (spin multiplicity, iodine check)
         -   charge: total charge (int)
+        -   task: "density" or "esp" (string)
+        -   extra: further job keys; file paths among them (grid, esp_out,
+            save_density, density_file) are made absolute
 
     """
 
     job = {
-        'task': 'density',
+        'task': task,
         'xyz': os.path.abspath(xyzfile),
-        'fchk': os.path.abspath(fchkfile),
+        'fchk': os.path.abspath(fchkfile) if fchkfile else None,
         'charge': int(charge),
         # Multiplicity of the molecule is 2S+1, PySCF wants 2S
         'spin': int(mol.GetTotalSpinMultiplicity()) - 1,
@@ -309,6 +315,10 @@ def write_density_job(poltype, jobfile, xyzfile, fchkfile, method, basis, iodine
         'max_memory_mb': memory_in_mb(poltype.maxmem),
         'num_threads': int(poltype.numproc) if poltype.numproc else None,
     }
+    for key, value in extra.items():
+        if key in ('grid', 'esp_out', 'save_density', 'density_file') and value:
+            value = os.path.abspath(value)
+        job[key] = value
     with open(jobfile, 'w') as f:
         json.dump(job, f, indent=2)
     return

@@ -631,8 +631,12 @@ def SPForDMAPySCF(poltype,mol):
             return
     jobfile=poltype.comdmafname.replace('.com','_pyscf.json')
     xyzfile=poltype.logoptfname.replace('.log','.xyz')
+    extra={}
+    if poltype.sameleveldmaesp:
+        # the ESP job (first conformer) reuses this density instead of rerunning the single point
+        extra['save_density']=PySCFSavedDensityName(poltype)
     pyscf_setup.write_density_job(poltype,jobfile,xyzfile,poltype.fckdmafname,poltype.dmamethod,
-                                  poltype.dmabasisset,poltype.iodinedmabasisset,mol,poltype.totalcharge)
+                                  poltype.dmabasisset,poltype.iodinedmabasisset,mol,poltype.totalcharge,**extra)
     cmdstr=pyscf_setup.driver_command(os.path.join(os.getcwd(),jobfile),os.path.join(os.getcwd(),poltype.logdmafname))
     if poltype.checkinputonly==True:
         sys.exit()
@@ -645,6 +649,56 @@ def SPForDMAPySCF(poltype,mol):
     term,error=poltype.CheckNormalTermination(poltype.logdmafname)
     if error or not term:
         poltype.RaiseOutputFileError(poltype.logdmafname)
+
+
+def PySCFSavedDensityName(poltype):
+    """
+    Intent: File in which the PySCF DMA job saves its density when the DMA
+    and ESP levels are the same (sameleveldmaesp).
+    """
+    return poltype.fckdmafname.replace('.fchk','')+'_density.npz'
+
+
+def SPForESPPySCF(poltype,mol,logoptfname,espgrdfname,espname,comespfname,fckespfname,logespfname,first):
+    """
+    Intent: Gas phase single point for the ESP fit with PySCF (use_pyscf).
+    Input: The molecule, the optimized geometry log (its .xyz is used), the
+    Tinker grid file, the file to write the QM potential to, the job/fchk/log
+    file names, and whether this is the first conformer.
+    Output: espname, one potential value (atomic units) per grid point, as
+    psi4 writes grid_esp.dat; the ESP log with the dipole moment.
+    Referenced By: SPForESP
+    Description: pyscf_driver.py (task "esp") computes the density (the
+    relaxed MP2 density for MP2) and evaluates the potential at the grid
+    points directly; no cube file or cubegen is involved. With
+    sameleveldmaesp the first conformer reuses the density the DMA job
+    saved, so the single point is not repeated.
+    """
+    import pyscf_setup
+    if os.path.isfile(logespfname) and os.path.isfile(espname):
+        term,error=poltype.CheckNormalTermination(logespfname,errormessages=None,skiperrors=True)
+        if term:
+            return
+    jobfile=comespfname.replace('.com','_pyscf.json')
+    xyzfile=logoptfname.replace('.log','.xyz')
+    extra={'grid':espgrdfname,'esp_out':espname}
+    if poltype.sameleveldmaesp and first:
+        extra['density_file']=PySCFSavedDensityName(poltype)
+    pyscf_setup.write_density_job(poltype,jobfile,xyzfile,fckespfname,poltype.espmethod,
+                                  poltype.espbasisset,poltype.iodineespbasisset,mol,poltype.totalcharge,
+                                  task='esp',**extra)
+    cmdstr=pyscf_setup.driver_command(os.path.join(os.getcwd(),jobfile),os.path.join(os.getcwd(),logespfname))
+    if poltype.checkinputonly==True:
+        sys.exit()
+    poltype.WriteToLog("Gas Phase High Level Single Point for Multipole Refinement")
+    poltype.WriteToLog('The software PySCF will be used to do the ESP single point')
+    if os.path.isfile(logespfname):
+        os.remove(logespfname)
+    jobtooutputlog={cmdstr:os.path.join(os.getcwd(),logespfname)}
+    finishedjobs,errorjobs=poltype.CallJobsSeriallyLocalHost(jobtooutputlog,False,wait=True)
+    term,error=poltype.CheckNormalTermination(logespfname)
+    if error or not term or not os.path.isfile(espname):
+        poltype.RaiseOutputFileError(logespfname)
 
 
 def SPForESP(poltype,optmolist,molist,xyzfnamelist,keyfnamelist):
@@ -671,7 +725,8 @@ def SPForESP(poltype,optmolist,molist,xyzfnamelist,keyfnamelist):
             suffix='_'+str(i+1)
         optsuffix='_'+str(i+1)
 
-        logoptfname=poltype.logoptfname.replace('_1.log',optsuffix+'.log')
+        # PySCF optimization logs are named *-opt_<n>_pyscf.log
+        logoptfname=poltype.logoptfname.replace('_1.log',optsuffix+'.log').replace('_1_pyscf.log',optsuffix+'_pyscf.log')
         comespfname=poltype.comespfname.replace('.com',suffix+'.com')
         fckespfname=poltype.fckespfname.replace('.fchk',suffix+'.fchk')
         chkespfname=poltype.chkespfname.replace('.chk',suffix+'.chk')
@@ -686,7 +741,9 @@ def SPForESP(poltype,optmolist,molist,xyzfnamelist,keyfnamelist):
         if not os.path.isfile(espgrdfname):
             gengridcmd = poltype.potentialexe + " 1 " + xyzfname+' -k '+keyfname
             poltype.call_subsystem([gengridcmd],True)
-        if poltype.use_gaus==False or poltype.use_gausoptonly==True:
+        if poltype.use_pyscf:
+            SPForESPPySCF(poltype,mol,logoptfname,espgrdfname,espname,comespfname,fckespfname,logespfname,i==0)
+        elif poltype.use_gaus==False or poltype.use_gausoptonly==True:
             shutil.copy(espgrdfname, 'grid.dat') 
             inputname,outputname=CreatePsi4ESPInputFile(poltype,logoptfname.replace('.log','.xyz'),comespfname,mol,poltype.maxdisk,poltype.maxmem,poltype.numproc,poltype.totalcharge,True)
             term,error=poltype.CheckNormalTermination(outputname,errormessages=None,skiperrors=True)

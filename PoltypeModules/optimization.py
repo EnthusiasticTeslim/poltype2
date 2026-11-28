@@ -885,8 +885,12 @@ def GeometryOptimization(poltype,mol,totcharge,suffix='1',loose=False,checkbonds
         
             # Here we redefine logoptfname and poltype.logoptfname
             # to make sure that hereafter, the pyscf output is used!
+            # poltype.logoptfname names the first conformer (the DMA job and
+            # the other conformers' names are derived from it), so the later
+            # conformers must not overwrite it.
             logoptfname = Opt_prep.PySCF_out_file
-            poltype.logoptfname = Opt_prep.PySCF_out_file 
+            if suffix == '1':
+                poltype.logoptfname = Opt_prep.PySCF_out_file
 
         if Soft == 'Psi4':
             gen_optcomfile(poltype,comoptfname,poltype.numproc,poltype.maxmem,poltype.maxdisk,chkoptfname,mol,modred,torsionrestraints)

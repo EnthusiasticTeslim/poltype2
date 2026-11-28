@@ -27,11 +27,19 @@ Results printed for Poltype:
       electrostaticpotential.GrabQMDipoles reads from psi4 logs.
 
 Job keys:
-    task          "opt", "sp", or "density" (single point that writes the
+    task          "opt", "sp", "density" (single point that writes the
                   density, the relaxed one for MP2, to a Gaussian fchk file
-                  for GDMA)
-    xyz           input geometry, xyz file in Angstrom
-    fchk          fchk file to write ("density" only)
+                  for GDMA), or "esp" (the same, plus the electrostatic
+                  potential on a grid, for the multipole fit)
+    xyz           input geometry, xyz file in Angstrom; "density" and "esp"
+                  move the centre of mass to the origin, as psi4 does
+    fchk          fchk file to write ("density", "esp"), or null
+    save_density  "density"/"esp": also save the density (.npz) here
+    density_file  "esp": use this saved density if it is for the same
+                  geometry and level, instead of running the single point
+    grid, esp_out "esp": grid points (Angstrom, "x y z" per line) and the
+                  file to write the potential to (atomic units, one value
+                  per line), i.e. psi4's grid.dat and grid_esp.dat
     charge, spin  total charge and 2S
     method        Poltype method name: "MP2", "HF", or a DFT functional
     basis         basis set name, or {"default": name, "I": name} to give
@@ -297,29 +305,34 @@ def dipole_debye(mol, dm, origin):
     return (elec + nuc) * nist.AU2DEBYE
 
 
-def run_density(job, mol, kind, xc, device):
+def center_on_com(mol):
     """
-    Single point that writes the density to a Gaussian fchk file for GDMA
-    (and later for the ESP), and prints the dipole moment.
-
-    MP2: the relaxed DF-MP2 density with frozen core, as Psi4 ("Total MP2
-    Density") and Gaussian (Density=MP2) give it. The SCF runs on the chosen
-    device with density fitting; the MP2 part always runs on CPU PySCF, since
-    gpu4pyscf cannot build MP2 densities.
+    Put the centre of mass at the origin, as psi4 does (no_reorient keeps
+    psi4 from rotating the molecule, not from moving it). poledit takes the
+    coordinates of the Tinker structure from the GDMA output, i.e. from the
+    DMA fchk file, and Tinker builds the ESP grid from that structure; the
+    ESP job centres the molecule the same way, so the grid and the QM
+    potential stay on top of each other.
     """
     import numpy as np
     from pyscf import lib
     import pyscf_fchk
-
-    # Put the centre of mass at the origin, as psi4 does (no_reorient keeps
-    # psi4 from rotating the molecule, not from moving it). poledit takes the
-    # coordinates of the Tinker structure from the GDMA output, i.e. from this
-    # fchk file, and Tinker builds the ESP grid from that structure; the ESP
-    # job centres the molecule the same way, so the grid and the QM
-    # potential stay on top of each other.
     masses = pyscf_fchk.isotope_masses(mol)
     com = np.einsum('i,ix->x', masses, mol.atom_coords()) / masses.sum()
     mol.set_geom_(mol.atom_coords(unit='Angstrom') - com * lib.param.BOHR, unit='Angstrom')
+
+
+def compute_density(job, mol, kind, xc, device):
+    """
+    SCF (and for MP2 the relaxed DF-MP2 density with frozen core, as Psi4
+    ("Total MP2 Density") and Gaussian (Density=MP2) give it).
+    The SCF runs on the chosen device with density fitting; the MP2 part
+    always runs on CPU PySCF, since gpu4pyscf cannot build MP2 densities.
+
+    Returns a dict: densities (fchk name -> AO matrix), dm (the density the
+    properties come from), label ('SCF' or 'MP2'), energy, mf (on CPU).
+    """
+    import numpy as np
 
     mf = build_scf(mol, job, 'hf' if kind == 'mp2' else kind, xc, device)
     mf.kernel()
@@ -336,9 +349,8 @@ def run_density(job, mol, kind, xc, device):
         densities['Spin SCF Density'] = dm_scf[0] - dm_scf[1]
     else:
         densities['Total SCF Density'] = dm_scf
-    energy = mf.e_tot
-    dm_final = densities['Total SCF Density']
-    label = 'SCF'
+    result = {'densities': densities, 'dm': densities['Total SCF Density'],
+              'label': 'SCF', 'energy': mf.e_tot, 'mf': mf}
 
     if kind == 'mp2':
         from pyscf.data import elements
@@ -355,22 +367,129 @@ def run_density(job, mol, kind, xc, device):
             densities['Spin MP2 Density'] = dm_mp2[0] - dm_mp2[1]
         else:
             densities['Total MP2 Density'] = dm_mp2
-        dm_final = densities['Total MP2 Density']
-        label = 'MP2'
+        result.update(dm=densities['Total MP2 Density'], label='MP2', energy=energy)
+    return result
 
-    pyscf_fchk.write_fchk(job['fchk'], mol, densities, energy=energy,
-                          mo_coeff=mf.mo_coeff, mo_energy=mf.mo_energy,
-                          method=('U' if unrestricted else 'R') + job['method'].upper(),
-                          basis_name=str(job['basis'])[:30])
-    log(f'Wrote {label} density to {job["fchk"]}')
 
-    # Dipole about the centre of mass (now the origin), as Psi4 prints it with
+def write_density_outputs(job, mol, res):
+    """fchk file (if asked), saved density (if asked), dipole and energy lines."""
+    import numpy as np
+    import pyscf_fchk
+    mf = res['mf']
+    if job.get('fchk'):
+        unrestricted = np.asarray(mf.mo_coeff).ndim == 3
+        pyscf_fchk.write_fchk(job['fchk'], mol, res['densities'], energy=res['energy'],
+                              mo_coeff=mf.mo_coeff, mo_energy=mf.mo_energy,
+                              method=('U' if unrestricted else 'R') + job['method'].upper(),
+                              basis_name=str(job['basis'])[:30])
+        log(f'Wrote {res["label"]} density to {job["fchk"]}')
+    if job.get('save_density'):
+        np.savez(job['save_density'], dm=res['dm'], coords=mol.atom_coords(),
+                 label=res['label'], energy=res['energy'],
+                 method=str(job['method']), basis=json.dumps(job['basis']))
+        log(f'Saved {res["label"]} density to {job["save_density"]}')
+
+    # Dipole about the centre of mass (the origin), as Psi4 prints it with
     # PROPERTIES_ORIGIN COM. The "Dipole Moment: [D]" block is what
     # electrostaticpotential.GrabQMDipoles reads.
-    d = dipole_debye(mol, dm_final, np.zeros(3))
-    log(f'{label} Dipole Moment: [D]')
+    d = dipole_debye(mol, res['dm'], np.zeros(3))
+    log(f'{res["label"]} Dipole Moment: [D]')
     log(f'     X: {d[0]:12.7f}      Y: {d[1]:12.7f}      Z: {d[2]:12.7f}     Total: {np.linalg.norm(d):12.7f}')
-    log(f'Final Energy: {float(energy)}')
+    log(f'Final Energy: {float(res["energy"])}')
+
+
+def load_saved_density(job, mol):
+    """
+    Density saved by an earlier density job (sameleveldmaesp), if it is for
+    this geometry and level of theory; None otherwise.
+    """
+    import numpy as np
+    path = job.get('density_file')
+    if not path:
+        return None
+    if not os.path.isfile(path):
+        log(f'Note: {path} not found; running the single point.')
+        return None
+    data = np.load(path)
+    same = (data['coords'].shape == mol.atom_coords().shape
+            and np.allclose(data['coords'], mol.atom_coords(), atol=1e-6)
+            and data['dm'].shape == (mol.nao, mol.nao)
+            and str(data['method']) == str(job['method'])
+            and json.loads(str(data['basis'])) == job['basis'])
+    if not same:
+        log(f'Note: the density in {path} is for another geometry or level; running the single point.')
+        return None
+    log(f'Using the {data["label"]} density saved in {path}')
+    return {'dm': data['dm'], 'label': str(data['label']), 'energy': float(data['energy'])}
+
+
+def esp_on_grid(mol, dm, points, device, max_memory_mb=4000):
+    """
+    Electrostatic potential (nuclei + electrons, atomic units) at points
+    (Bohr). With an ECP the nuclear charges are the effective ones, as in
+    psi4's GRID_ESP.
+    """
+    import numpy as np
+    charges = mol.atom_charges()
+    coords = mol.atom_coords()
+    vnuc = np.zeros(len(points))
+    for z, r in zip(charges, coords):
+        vnuc += z / np.linalg.norm(points - r, axis=1)
+
+    velec = None
+    if device == 'gpu':
+        try:
+            import cupy
+            from gpu4pyscf.gto.int3c1e import int1e_grids
+            velec = cupy.asnumpy(int1e_grids(mol, points, dm=cupy.asarray(dm)))
+        except Exception as exc:
+            log(f'Note: ESP on the GPU failed ({type(exc).__name__}); computing it on CPU.')
+            velec = None
+    if velec is None:
+        nao = mol.nao
+        # int1e_grids returns (npoints, nao, nao); keep a block within memory
+        block = max(1, int(max_memory_mb * 0.4e6 / (8.0 * nao * nao)))
+        velec = np.empty(len(points))
+        for p0 in range(0, len(points), block):
+            ints = mol.intor('int1e_grids', grids=points[p0:p0 + block])
+            velec[p0:p0 + block] = np.einsum('gij,ij->g', ints, dm)
+    return vnuc - velec
+
+
+def run_density(job, mol, kind, xc, device):
+    """Single point that writes the density to a Gaussian fchk file for GDMA, and prints the dipole."""
+    center_on_com(mol)
+    write_density_outputs(job, mol, compute_density(job, mol, kind, xc, device))
+
+
+def run_esp(job, mol, kind, xc, device):
+    """
+    Electrostatic potential on the points of job['grid'] (Angstrom, one
+    "x y z" per line, as Tinker's potential program writes them), written to
+    job['esp_out'] one value per line in atomic units: the grid.dat /
+    grid_esp.dat files of psi4's GRID_ESP.
+    """
+    import numpy as np
+    from pyscf import lib
+    center_on_com(mol)
+    saved = load_saved_density(job, mol)
+    if saved is None:
+        res = compute_density(job, mol, kind, xc, device)
+        write_density_outputs(job, mol, res)
+    else:
+        res = saved
+        d = dipole_debye(mol, res['dm'], np.zeros(3))
+        log(f'{res["label"]} Dipole Moment: [D]')
+        log(f'     X: {d[0]:12.7f}      Y: {d[1]:12.7f}      Z: {d[2]:12.7f}     Total: {np.linalg.norm(d):12.7f}')
+        log(f'Final Energy: {res["energy"]}')
+
+    points = np.loadtxt(job['grid'], ndmin=2)[:, :3] / lib.param.BOHR
+    t0 = time.time()
+    esp = esp_on_grid(mol, res['dm'], points, device, job.get('max_memory_mb', 4000))
+    with open(job['esp_out'], 'w') as f:
+        for v in esp:
+            f.write(f'{v:16.10f}\n')
+    log(f'Wrote the {res["label"]} ESP at {len(points)} points to {job["esp_out"]} ({time.time() - t0:.1f} s)')
 
 
 def main(jobfile):
@@ -400,6 +519,8 @@ def main(jobfile):
         run_sp(job, mol, kind, xc, device)
     elif job['task'] == 'density':
         run_density(job, mol, kind, xc, device)
+    elif job['task'] == 'esp':
+        run_esp(job, mol, kind, xc, device)
     else:
         raise ValueError(f'unknown task {job["task"]}')
 
