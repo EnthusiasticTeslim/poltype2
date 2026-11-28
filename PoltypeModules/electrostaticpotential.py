@@ -154,6 +154,13 @@ def CreatePsi4ESPInputFile(poltype,comfilecoords,comfilename,mol,maxdisk,maxmem,
             linesplit=line.split()
             if len(linesplit)==4 and '#' not in line:
                 temp.write(line)
+        # Keep the input orientation, as the DMA job does. The ESP is evaluated
+        # on grid.dat, which Tinker builds from the unrotated structure; if psi4
+        # rotated the molecule into its standard orientation, the QM potential
+        # would be computed for a molecule that no longer sits on that grid.
+        # (Geometries from psi4 optimizations are already in that orientation,
+        # which is why this only shows with PySCF or Gaussian geometries.)
+        temp.write('no_reorient'+'\n')
         temp.write('}'+'\n')
     temp.write('memory '+maxmem+'\n')
     temp.write('set_num_threads(%s)'%(numproc)+'\n')
