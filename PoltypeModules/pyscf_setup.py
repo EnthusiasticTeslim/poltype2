@@ -59,13 +59,27 @@ class PySCF_init_setup():
         self.mol_data_init['Atoms_list'] = []
         self.mol_data_init['Atoms_coord'] = []
 
-        # Loop through the gaussian file and grab the coordinates
+        # The geometry block follows the "charge multiplicity" line and
+        # ends at the next blank line. Matching any 4-word line instead
+        # would also pick up a route line such as
+        # "#P opt=(...) MP2/6-31G* MaxDisk=10GB".
         with open(f"{self.init_data['topdir']}/{self.init_data['COM_file']}", 'r') as f:
-            for lines in f:
-                L = lines.strip('\n').split()
-                if len(L)==4 and '#' not in L:
-                    self.mol_data_init['Atoms_list'].append(L[0])
-                    self.mol_data_init['Atoms_coord'].append([float(i) for i in L[1:]])
+            lines = f.read().splitlines()
+
+        start = None
+        for i, line in enumerate(lines):
+            if re.match(r'^\s*-?\d+\s+\d+\s*$', line):
+                start = i + 1
+                break
+        if start is None:
+            raise ValueError(f"No charge/multiplicity line found in {self.init_data['COM_file']}")
+
+        for line in lines[start:]:
+            L = line.split()
+            if len(L) == 0:
+                break
+            self.mol_data_init['Atoms_list'].append(L[0])
+            self.mol_data_init['Atoms_coord'].append([float(i) for i in L[1:4]])
 
         return
 
