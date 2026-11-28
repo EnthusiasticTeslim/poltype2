@@ -1,5 +1,8 @@
 import subprocess
 import os
+import sys
+import re
+import json
 
 class PySCF_init_setup():
 
@@ -122,17 +125,24 @@ class PySCF_init_setup():
         return
 
 
-    def write_PySCF_input(self,is_opt=True,is_frag=False):
+    def write_PySCF_input(self,is_opt=True,is_frag=False,method=None,basis=None,pcm=True):
 
         """
-        This function writes the PySCF input file.
+        This function writes the PySCF job file (JSON) read by pyscf_driver.py.
         The input depends on: 
             - Is the molecule the parent ligand or a fragment
             - Is it an optimization or single point
+            - Is the job in PCM or gas phase
+
+        Without method/basis/pcm given, the job is the PCM job Poltype has
+        always run here: pyscf_opt_meth, UKS, density fitting, PCM.
 
         Inputs:
             -   is_opt: is it an optimization (bool)
             -   is_frag: is the molecule a fragment (bool)
+            -   method: QM method; defaults to pyscf_opt_meth (string or None)
+            -   basis: basis set; defaults as described below (string or None)
+            -   pcm: run with the PCM solvent model (bool)
 
         """
 
@@ -141,7 +151,7 @@ class PySCF_init_setup():
 
             # Need to add pyscf in the input file name to make sure
             # that it is properly submitted per poltype.call_subsystem
-            self.PySCF_inp_file = f"{self.init_data['COM_file']}_pyscf.py"
+            self.PySCF_inp_file = f"{self.init_data['COM_file']}_pyscf.json"
 
             # Remove pyscf in the log name for SP calculation 
             if is_opt:
@@ -149,144 +159,96 @@ class PySCF_init_setup():
             else:
                 self.PySCF_out_file = f"{self.init_data['COM_file']}.log"
         else:
-            self.PySCF_inp_file = f"{self.init_data['COM_file'].strip('.com')}_pyscf.py"
+            self.PySCF_inp_file = f"{self.init_data['COM_file'].strip('.com')}_pyscf.json"
             self.PySCF_out_file = f"{self.init_data['COM_file'].strip('.com')}_pyscf.log" 
 
-        # Write the PySCF header
-        self.write_PySCF_header(is_opt)
-
-        # If it is a geometry optimization
-        # Write the PySCF params part
-        if is_opt:
-            self.write_PySCF_params()
-
-        # Write the main core of the PySCF script
-        self.write_PySCF_main(is_opt,is_frag)
-
-        return
-
-
-    def write_PySCF_header(self,is_opt):
-
-        """
-        This function writes the header in the PySCF input file.
-        It only writes the library import
-
-        Inputs:
-            -   is_opt: is it an optimization (bool)
-            
-        """
-
-        # Write the header part with all the import needed
-        # If it not an optimization, no need to import optimize
-        with open(f"{self.init_data['topdir']}/{self.PySCF_inp_file}", 'w') as f:
-            f.write('import pyscf\n')
-            f.write('from pyscf import gto, scf\n')
-            f.write('from pyscf.dft import rks,uks\n')
-            f.write('from pyscf import dft\n')
-            if is_opt:
-                f.write('from pyscf.geomopt.geometric_solver import optimize\n\n')
-
-        return
-
-
-    def write_PySCF_params(self):
-
-        """
-        This function writes the PySCF parameters needed
-        to pass to GeomeTRIC. 
-        It gives the contraints file and the convergence criteria
-
-        """
-
-        # Write the params to pass to GeomeTRIC
-        with open(f"{self.init_data['topdir']}/{self.PySCF_inp_file}", 'a+') as f:
-            f.write('params = {\n')
-            f.write(f'"constraints": "{self.PySCF_inp_const}",\n')
-            if self.pol_obj.optconvergence == 'LOOSE':
-                f.write('            "convergence_energy": 1e-4,\n') 
-                f.write('            "convergence_grms": 1.7e-3,\n') 
-                f.write('            "convergence_gmax": 2.5e-3,\n') 
-                f.write('            "convergence_drms": 6.7e-3,\n') 
-                f.write('            "convergence_dmax": 1.0e-2,\n') 
-            f.write('}\n\n')
- 
-        return 
-
-
-    def write_PySCF_main(self,is_opt,is_frag):
-
-        """
-        This function writes the main part of the PySCF script.
-
-        Inputs:
-            -   is_opt: is it an optimization (bool)
-            -   is_frag: is the molecule a fragment (bool) 
-
-        """
-
-        # Define the atom string == input geometry
-        atm_s = f'atom="{self.PySCF_inp_xyz}"'
-
-        # Define the basis string == basis used for QM
-        # It is using the same basis as for Psi in gas phase
-        if is_opt:
-            if not is_frag:
-                basis_s = f'basis = "{self.pol_obj.optbasisset}"'
+        # Define the basis used for QM
+        if basis is None:
+            if is_opt and not is_frag:
+                basis = self.pol_obj.optbasisset
+            elif is_frag:
+                basis = self.pol_obj.torspbasisset
             else:
-                basis_s = f'basis = "{self.pol_obj.torspbasisset}"'
-        else:
-            if is_frag:
-                basis_s = f'basis = "{self.pol_obj.torspbasisset}"'
-            else:
-                self.pol_obj.WriteToLog('PySCF is not set up to run PCM single point QM for parent ligand\n Talk to a developer\n\n')
-                raise Exception('PySCF is not set up to run PCM single point QM for parent ligand\n Talk to a developer\n\n')
-                
-        # Define the spin string == multiplicity of the molecule (2S in PySCF)
-        spin_s = f'spin = {int(self.mol_obj.GetTotalSpinMultiplicity())-1}'
+                self.pol_obj.WriteToLog('PySCF is not set up to run single point QM for parent ligand\n Talk to a developer\n\n')
+                raise Exception('PySCF is not set up to run single point QM for parent ligand\n Talk to a developer\n\n')
 
-        # Define the charge string == charge of the molecule 
+        if method is None:
+            method = self.pol_obj.pyscf_opt_meth
+
+        # Define the charge of the molecule 
         # Either given as input or determine with mol object
         if self.mol_data_init['charge'] == None:
-            chg_s = f'charge = {self.mol_obj.GetTotalCharge()}'
+            charge = self.mol_obj.GetTotalCharge()
         else:
-            chg_s = f'charge = {self.mol_data_init["charge"]}'
+            charge = self.mol_data_init['charge']
 
-        # Define the unit string for the geometry (always A so far)
-        unit_s = 'unit = "A"'
+        job = {
+            'task': 'opt' if is_opt else 'sp',
+            'xyz': self.PySCF_inp_xyz,
+            'charge': int(charge),
+            # Multiplicity of the molecule is 2S+1, PySCF wants 2S
+            'spin': int(self.mol_obj.GetTotalSpinMultiplicity())-1,
+            'method': method,
+            'basis': basis,
+            # The PCM jobs have always been run unrestricted
+            'reference': 'unrestricted' if pcm else 'auto',
+            'density_fit': True,
+            'solvent': None,
+            'device': getattr(self.pol_obj, 'pyscf_device', 'auto'),
+            'max_memory_mb': memory_in_mb(self.pol_obj.maxmem),
+            'num_threads': int(self.pol_obj.numproc) if self.pol_obj.numproc else None,
+        }
+        if pcm:
+            job['solvent'] = {'method': self.pol_obj.pyscf_sol_imp,
+                              'eps': float(self.pol_obj.pyscf_sol_eps)}
 
-        # Write the main part of the input file
-        with open(f"{self.init_data['topdir']}/{self.PySCF_inp_file}", 'a+') as f:
-
-            # Define the molecule and build it
-            f.write(f'mol = pyscf.M({atm_s}, {basis_s}, {spin_s}, {chg_s}, {unit_s})\n')
-            f.write('mol.build()\n')
-
-            # For now use the same DFT functional for both fragment and parent
-            # ligand
-            if not is_frag:
-                f.write(f'mf = pyscf.solvent.PCM(mol.UKS(xc = "{self.pol_obj.pyscf_opt_meth}").density_fit())\n')
+        # Optimization settings passed to GeomeTRIC
+        if is_opt:
+            job['constraints'] = self.PySCF_inp_const
+            job['maxsteps'] = int(self.pol_obj.optmaxcycle)
+            if self.pol_obj.optconvergence == 'LOOSE':
+                job['convergence'] = {'convergence_energy': 1e-4,
+                                      'convergence_grms': 1.7e-3,
+                                      'convergence_gmax': 2.5e-3,
+                                      'convergence_drms': 6.7e-3,
+                                      'convergence_dmax': 1.0e-2}
             else:
-                f.write(f'mf = pyscf.solvent.PCM(mol.UKS(xc = "{self.pol_obj.pyscf_opt_meth}").density_fit())\n')
-            
-            # Define the solvent part 
-            f.write(f'mf.with_solvent.method = "{self.pol_obj.pyscf_sol_imp}"\n')
-            f.write(f'mf.with_solvent.eps = {self.pol_obj.pyscf_sol_eps}\n\n')
+                job['convergence'] = None
 
-            # Define the optimization part
-            if is_opt:
-                f.write(f'mol_eq = optimize(mf, maxsteps={self.pol_obj.optmaxcycle}, **params)\n')
-                f.write('print(f"Final optimized structure:")\n')
-                f.write('print(mol_eq.tostring())\n\n')
-            
-            # Define the single point part
-            # "Normal Termination" in added in PySCF output to ensure that
-            # poltype.CheckNormalTermination can correctly process good termination 
-            else:
-                f.write('mol_sp = mf.kernel()\n')
-                f.write('print(f"Final Energy: {mol_sp}")\n')
-                f.write('print("Normal Termination")\n')
+        with open(f"{self.init_data['topdir']}/{self.PySCF_inp_file}", 'w') as f:
+            json.dump(job, f, indent=2)
+
         return
+
+
+    def run_command(self):
+
+        """
+        Command that runs the job with pyscf_driver.py.
+        The output log must stay the last word of the command:
+        poltype.call_subsystem opens it as the job's stdout.
+
+        """
+
+        driver = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pyscf_driver.py')
+        return f'{sys.executable} {driver} {self.init_data["topdir"]}/{self.PySCF_inp_file} &> {self.init_data["topdir"]}/{self.PySCF_out_file}'
+
+
+def memory_in_mb(maxmem):
+
+    """
+    Convert a Poltype memory string (e.g. '20GB', '500MB') to MB.
+    Returns 4000 when it cannot be read.
+
+    """
+
+    if maxmem is None:
+        return 4000
+    m = re.match(r'\s*([\d.]+)\s*([KMGT]?)B?\s*$', str(maxmem).upper())
+    if m is None:
+        return 4000
+    factor = {'': 1e-6, 'K': 1e-3, 'M': 1, 'G': 1000, 'T': 1e6}[m.group(2)]
+    return max(int(float(m.group(1)) * factor), 500)
 
     
 class PySCF_post_run():

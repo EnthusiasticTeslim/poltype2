@@ -22,6 +22,7 @@ import math
 import traceback
 import os
 import sys
+import importlib.util
 from socket import gethostname
 import subprocess
 from openbabel import openbabel
@@ -288,6 +289,8 @@ class PolarizableTyper():
         use_gausoptonly:bool=False
         use_psi4_geometric_opt:bool=True
         dont_use_pyscf:bool=False
+        use_pyscf:bool=False
+        pyscf_device:str='auto'
         freq:bool=False
         postfit:bool=False
         bashrcpath:None=None
@@ -645,6 +648,10 @@ class PolarizableTyper():
                             self.use_psi4_geometric_opt=self.SetDefaultBool(line,a,True)
                         elif "dont_use_pyscf" in newline:
                             self.dont_use_pyscf=self.SetDefaultBool(line,a,True)
+                        elif newline.startswith("use_pyscf"):
+                            self.use_pyscf=self.SetDefaultBool(line,a,True)
+                        elif newline.startswith("pyscf_device"):
+                            self.pyscf_device=a.strip().lower()
                         elif "dontdotor" in newline:
                             self.dontdotor=self.SetDefaultBool(line,a,True)
                         elif "dovdwscan" in newline:
@@ -1206,6 +1213,22 @@ class PolarizableTyper():
                     sys.exit(1)
                 self.cubegenexe = os.path.join(self.gausdir,self.cubegenexe)
                 self.formchkexe = os.path.join(self.gausdir,self.formchkexe)
+
+            # PySCF/gpu4pyscf backend (use_pyscf) replaces Gaussian, so the two cannot be combined
+            if self.use_pyscf:
+                if self.use_gaus or self.use_gausoptonly or self.use_gauPCM:
+                    print("ERROR: use_pyscf cannot be combined with use_gaus, use_gausoptonly or use_gauPCM")
+                    sys.exit(1)
+                if self.pyscf_device not in ('auto','gpu','cpu'):
+                    print("ERROR: pyscf_device must be auto, gpu or cpu, not "+str(self.pyscf_device))
+                    sys.exit(1)
+                for module in ['pyscf','geometric']:
+                    if importlib.util.find_spec(module) is None:
+                        print("ERROR: use_pyscf needs the python package "+module+'. Install with: pip install pyscf geometric pyscf-dispersion')
+                        sys.exit(1)
+                if self.pyscf_device=='gpu' and importlib.util.find_spec('gpu4pyscf') is None:
+                    print("ERROR: pyscf_device=gpu needs gpu4pyscf. Install with: pip install gpu4pyscf-cuda12x")
+                    sys.exit(1)
 
             # STEP 3
             cmdstr=self.analyzeexe+' '+os.path.abspath(os.path.join(self.poltypepath, os.pardir))+r'/Examples/Assets/'+'water.xyz'+' '+'-k'+' '+os.path.abspath(os.path.join(self.poltypepath, os.pardir))+r'/Examples/Assets/'+'water.key'+' '+'e'+'>'+' '+'version.out'

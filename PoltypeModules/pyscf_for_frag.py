@@ -43,7 +43,7 @@ def setup_frag_opt(poltype,newtorset,toranglelist,\
     Opt_prep.write_PySCF_input(True,True)
 
     # Define the command to run
-    cmd = f'python {Opt_prep.init_data["topdir"]}/{Opt_prep.PySCF_inp_file} &> {Opt_prep.init_data["topdir"]}/{Opt_prep.PySCF_out_file}'
+    cmd = Opt_prep.run_command()
 
     return Opt_prep.PySCF_inp_file,Opt_prep.PySCF_out_file,cmd
 
@@ -100,7 +100,7 @@ def setup_frag_sp(poltype,inputmol,inputstruc,pre):
     Opt_prep.write_PySCF_input(False,True)
 
     # Define the command to run
-    cmd = f'python {Opt_prep.init_data["topdir"]}/{Opt_prep.PySCF_inp_file} &> {Opt_prep.init_data["topdir"]}/{Opt_prep.PySCF_out_file}'
+    cmd = Opt_prep.run_command()
 
     return Opt_prep.PySCF_inp_file,Opt_prep.PySCF_out_file,cmd
  

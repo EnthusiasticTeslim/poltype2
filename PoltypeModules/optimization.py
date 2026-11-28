@@ -40,7 +40,7 @@ def GeometryOPTWrapper(poltype,molist):
                  poltype.optpcm=False
                  redo=True
             else:
-                if poltype.optmethod=='MP2' and (poltype.use_gaus==False and poltype.use_gausoptonly==False) and poltype.foundgauss==True:
+                if poltype.optmethod=='MP2' and (poltype.use_gaus==False and poltype.use_gausoptonly==False) and poltype.foundgauss==True and not poltype.use_pyscf:
                     redo=True
                     poltype.use_gausoptonly=True
 
@@ -765,9 +765,14 @@ def GeometryOptimization(poltype,mol,totcharge,suffix='1',loose=False,checkbonds
           Soft = 'Psi4' 
         
         # Replace Psi4 with PySCF when pcm is needed
-        if (poltype.optpcm==True or (poltype.optpcm==-1 and poltype.pcm)) and (Soft == 'Psi4') and (poltype.dont_use_pyscf==False):
+        use_opt_pcm = (poltype.optpcm==True or (poltype.optpcm==-1 and poltype.pcm))
+        if use_opt_pcm and (Soft == 'Psi4') and (poltype.dont_use_pyscf==False):
           Soft = 'PySCF'
-        
+
+        # use_pyscf sends all QM optimizations to PySCF/gpu4pyscf
+        if poltype.use_pyscf:
+          Soft = 'PySCF'
+
         if Soft == 'Gaussian': # try to use gaussian for opt
             term,error=poltype.CheckNormalTermination(logoptfname,errormessages=None,skiperrors=True)
             if not term or overridecheckterm==True:
@@ -809,7 +814,11 @@ def GeometryOptimization(poltype,mol,totcharge,suffix='1',loose=False,checkbonds
                 msg = "PySCF is not installed.\n Make sure that pyscf (2.7.0 or newer) is installed along with pyscf-dispersion, which supplies the D3BJ correction used by the default functional (pyscf_opt_meth=wb97x-d3bj).\n You can install using: \n        `pip install \"pyscf>=2.7.0\" pyscf-dispersion`"
                 poltype.WriteToLog(msg)
                 raise ImportError(msg)
-        
+
+            poltype.WriteToLog("QM Geometry Optimization")
+            poltype.WriteToLog(f'The software {Soft} will be used to do the QM optimization')
+            if poltype.freq:
+                poltype.WriteToLog('WARNING: freq is not supported with PySCF; the frequency calculation is skipped.')
 
             gen_optcomfile(poltype,comoptfname,poltype.numproc,poltype.maxmem,poltype.maxdisk,chkoptfname,mol,modred,torsionrestraints)
             term,error=poltype.CheckNormalTermination(logoptfname,errormessages=None,skiperrors=True)
@@ -833,11 +842,15 @@ def GeometryOptimization(poltype,mol,totcharge,suffix='1',loose=False,checkbonds
             # during the QM optimization
             Opt_prep.write_geometric_tor_const('init',torsionrestraints)
 
-            # Write the PySCF input file
-            Opt_prep.write_PySCF_input(True,False)
+            # Write the PySCF job file
+            # PCM jobs use pyscf_opt_meth; gas phase jobs (use_pyscf) use optmethod
+            if use_opt_pcm:
+                Opt_prep.write_PySCF_input(True,False)
+            else:
+                Opt_prep.write_PySCF_input(True,False,method=poltype.optmethod,pcm=False)
 
             # Define the cmd to run PySCF
-            cmd = f'python {Opt_prep.init_data["topdir"]}/{Opt_prep.PySCF_inp_file} &> {Opt_prep.init_data["topdir"]}/{Opt_prep.PySCF_out_file}'
+            cmd = Opt_prep.run_command()
 
             # Create the dictionnary with the commnd to be used by CallJobsSeriallyLocalHost
             cmd_to_run = {cmd: f'{Opt_prep.init_data["topdir"]}/{Opt_prep.PySCF_out_file}'}
