@@ -244,8 +244,74 @@ class PySCF_init_setup():
 
         """
 
-        driver = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pyscf_driver.py')
-        return f'{sys.executable} {driver} {self.init_data["topdir"]}/{self.PySCF_inp_file} &> {self.init_data["topdir"]}/{self.PySCF_out_file}'
+        return driver_command(f'{self.init_data["topdir"]}/{self.PySCF_inp_file}',
+                              f'{self.init_data["topdir"]}/{self.PySCF_out_file}')
+
+
+def driver_command(jobfile, logfile):
+
+    """
+    Command that runs one job file with pyscf_driver.py.
+    The output log must stay the last word of the command:
+    poltype.call_subsystem opens it as the job's stdout, and it
+    recognizes PySCF jobs by 'pyscf' in the command.
+
+    """
+
+    driver = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pyscf_driver.py')
+    return f'{sys.executable} {driver} {jobfile} &> {logfile}'
+
+
+def basis_for(basis, iodinebasis, mol):
+
+    """
+    Basis set entry for a job: the basis set name, or, when the molecule
+    contains iodine, a dict that gives iodine its own (def2) basis set, as
+    optimization.WritePsi4BasisBlock does for psi4.
+
+    """
+
+    if 'I ' in mol.GetSpacedFormula():
+        return {'default': basis, 'I': iodinebasis}
+    return basis
+
+
+def write_density_job(poltype, jobfile, xyzfile, fchkfile, method, basis, iodinebasis, mol, charge):
+
+    """
+    Write the job file of a gas phase single point that writes the density
+    to a Gaussian style fchk file (task "density" of pyscf_driver.py).
+    Used for the DMA single point: GDMA reads the fchk file.
+
+    Inputs:
+        -   jobfile: job file to write; the job runs in its directory (string)
+        -   xyzfile: geometry, xyz file in Angstrom (string)
+        -   fchkfile: fchk file the job writes (string)
+        -   method, basis, iodinebasis: QM level (string)
+        -   mol: openbabel molecule (spin multiplicity, iodine check)
+        -   charge: total charge (int)
+
+    """
+
+    job = {
+        'task': 'density',
+        'xyz': os.path.abspath(xyzfile),
+        'fchk': os.path.abspath(fchkfile),
+        'charge': int(charge),
+        # Multiplicity of the molecule is 2S+1, PySCF wants 2S
+        'spin': int(mol.GetTotalSpinMultiplicity()) - 1,
+        'method': method,
+        'basis': basis_for(basis, iodinebasis, mol),
+        'reference': 'auto',
+        'density_fit': True,
+        'solvent': None,
+        'device': getattr(poltype, 'pyscf_device', 'auto'),
+        'max_memory_mb': memory_in_mb(poltype.maxmem),
+        'num_threads': int(poltype.numproc) if poltype.numproc else None,
+    }
+    with open(jobfile, 'w') as f:
+        json.dump(job, f, indent=2)
+    return
 
 
 def memory_in_mb(maxmem):

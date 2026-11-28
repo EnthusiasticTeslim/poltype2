@@ -22,13 +22,20 @@ Results printed for Poltype:
     - "Final optimized structure:" followed by one "El x y z" line per atom
       (Angstrom); read by pyscf_setup.PySCF_post_run.read_out.
     - "Final Energy: <Hartree>"; read by torsionfit.ParsePYSCFEnergyLog.
+    - "density" task: "<X> Dipole Moment: [D]" followed by
+      "X: x Y: y Z: z Total: t" (about the centre of mass), the format
+      electrostaticpotential.GrabQMDipoles reads from psi4 logs.
 
 Job keys:
-    task          "opt" or "sp"
+    task          "opt", "sp", or "density" (single point that writes the
+                  density, the relaxed one for MP2, to a Gaussian fchk file
+                  for GDMA)
     xyz           input geometry, xyz file in Angstrom
+    fchk          fchk file to write ("density" only)
     charge, spin  total charge and 2S
     method        Poltype method name: "MP2", "HF", or a DFT functional
-    basis         basis set name
+    basis         basis set name, or {"default": name, "I": name} to give
+                  some elements their own basis set
     reference     "auto" (restricted for closed shell) or "unrestricted"
     density_fit   use density fitting for the SCF (ignored for MP2)
     solvent       null, or {"method": "IEF-PCM", "eps": 78.3553}
@@ -41,6 +48,7 @@ Job keys:
 
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -96,17 +104,42 @@ def choose_device(requested):
     return 'cpu'
 
 
+def uses_cartesian_d(basis):
+    """
+    Gaussian and Psi4 use Cartesian (6D/10F) functions for 3-21G and the
+    6-31G family, and pure (5D/7F) ones for everything else (6-311G, cc-pVXZ,
+    def2, ...). PySCF uses pure functions unless told otherwise.
+    """
+    name = basis.strip().lower()
+    return bool(re.match(r'^(3-21|6-31)(\+|g)', name))
+
+
 def build_mol(job, xyz=None):
+    """
+    basis is a basis set name, or a dict of element -> name with an optional
+    'default' entry (e.g. {"default": "6-311G**", "I": "def2-svp"}).
+    """
     from pyscf import gto
     basis = job['basis']
-    kwargs = {}
-    # def2 basis sets need their effective core potentials for heavy atoms (e.g. iodine)
-    if basis.lower().startswith('def2'):
-        kwargs['ecp'] = basis
-    mol = gto.M(atom=xyz or job['xyz'], basis=basis, charge=int(job['charge']),
-                spin=int(job['spin']), unit='A', verbose=int(job.get('verbose', 3)),
-                max_memory=job.get('max_memory_mb', 4000), **kwargs)
-    return mol
+    if isinstance(basis, dict):
+        names = dict(basis)
+        main = names.get('default', next(iter(names.values())))
+    else:
+        names = {'default': basis}
+        main = basis
+    common = dict(atom=xyz or job['xyz'], basis=basis, charge=int(job['charge']),
+                  spin=int(job['spin']), unit='A', cart=uses_cartesian_d(main),
+                  max_memory=job.get('max_memory_mb', 4000))
+    # def2 basis sets come with effective core potentials for the elements past
+    # Kr (e.g. iodine); those have to be passed as well.
+    from pyscf.data.elements import charge as atomic_number
+    symbols = set(gto.M(verbose=0, **common).elements)
+    ecp = {}
+    for el in symbols:
+        name = names.get(el, names.get('default', main))
+        if atomic_number(el) > 36 and name.lower().startswith('def2'):
+            ecp[el] = name
+    return gto.M(verbose=int(job.get('verbose', 3)), ecp=ecp or None, **common)
 
 
 def build_scf(mol, job, kind, xc, device):
@@ -215,6 +248,131 @@ def run_sp(job, mol, kind, xc, device):
     log(f'Final Energy: {float(energy)}')
 
 
+def _ri_name(basis):
+    """
+    RI (MP2 fitting) basis that Psi4 pairs with an orbital basis set:
+    6-31G family -> cc-pVDZ-RI, 6-311G family -> cc-pVTZ-RI (aug- versions
+    when diffuse functions are present; Psi4 uses heavy-aug- for a single +),
+    cc-pVXZ / def2 -> their own -RI sets.
+    """
+    n = basis.strip().lower()
+    if re.match(r'^(3-21|6-31)', n):
+        zeta = 'cc-pvtz' if n.startswith('6-311') else 'cc-pvdz'
+        return ('aug-' if '+' in n else '') + zeta + '-ri'
+    return n + '-ri'
+
+
+def mp2_auxbasis(mol):
+    """Per-element RI basis for DF-MP2; elements without a predefined one get an even-tempered set."""
+    from pyscf import gto, df
+    names = dict(mol.basis) if isinstance(mol.basis, dict) else {'default': mol.basis}
+    aux, etb = {}, None
+    import warnings
+    for el in sorted(set(mol.elements)):
+        candidate = _ri_name(names.get(el, names.get('default')))
+        try:
+            # PySCF warns (suggesting basis-set-exchange) when a set lacks the element
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                gto.basis.load(candidate, el)
+            aux[el] = candidate
+        except Exception:
+            # e.g. PySCF's def2-*-ri sets stop at Kr, so iodine lands here
+            if etb is None:
+                etb = df.addons.aug_etb(mol)
+            aux[el] = etb[el]
+            candidate = 'even-tempered'
+        log(f'DF-MP2 auxiliary basis for {el}: {candidate}')
+    return aux
+
+
+def dipole_debye(mol, dm, origin):
+    """Dipole moment (electrons + nuclei) about origin (Bohr), in Debye."""
+    import numpy as np
+    from pyscf.data import nist
+    with mol.with_common_orig(origin):
+        ao_dip = mol.intor_symmetric('int1e_r', comp=3)
+    elec = -np.einsum('xij,ji->x', ao_dip, dm).real
+    nuc = np.einsum('i,ix->x', mol.atom_charges(), mol.atom_coords() - origin)
+    return (elec + nuc) * nist.AU2DEBYE
+
+
+def run_density(job, mol, kind, xc, device):
+    """
+    Single point that writes the density to a Gaussian fchk file for GDMA
+    (and later for the ESP), and prints the dipole moment.
+
+    MP2: the relaxed DF-MP2 density with frozen core, as Psi4 ("Total MP2
+    Density") and Gaussian (Density=MP2) give it. The SCF runs on the chosen
+    device with density fitting; the MP2 part always runs on CPU PySCF, since
+    gpu4pyscf cannot build MP2 densities.
+    """
+    import numpy as np
+    from pyscf import lib
+    import pyscf_fchk
+
+    # Put the centre of mass at the origin, as psi4 does (no_reorient keeps
+    # psi4 from rotating the molecule, not from moving it). poledit takes the
+    # coordinates of the Tinker structure from the GDMA output, i.e. from this
+    # fchk file, and Tinker builds the ESP grid from that structure; the ESP
+    # job centres the molecule the same way, so the grid and the QM
+    # potential stay on top of each other.
+    masses = pyscf_fchk.isotope_masses(mol)
+    com = np.einsum('i,ix->x', masses, mol.atom_coords()) / masses.sum()
+    mol.set_geom_(mol.atom_coords(unit='Angstrom') - com * lib.param.BOHR, unit='Angstrom')
+
+    mf = build_scf(mol, job, 'hf' if kind == 'mp2' else kind, xc, device)
+    mf.kernel()
+    if not mf.converged:
+        raise RuntimeError('SCF did not converge')
+    if device == 'gpu':
+        mf = mf.to_cpu()
+    unrestricted = np.asarray(mf.mo_coeff).ndim == 3
+
+    dm_scf = np.asarray(mf.make_rdm1())
+    densities = {}
+    if unrestricted:
+        densities['Total SCF Density'] = dm_scf[0] + dm_scf[1]
+        densities['Spin SCF Density'] = dm_scf[0] - dm_scf[1]
+    else:
+        densities['Total SCF Density'] = dm_scf
+    energy = mf.e_tot
+    dm_final = densities['Total SCF Density']
+    label = 'SCF'
+
+    if kind == 'mp2':
+        from pyscf.data import elements
+        from pyscf.mp import dfmp2_native, dfump2_native
+        ncore = elements.chemcore(mol)
+        cls = dfump2_native.DFUMP2 if unrestricted else dfmp2_native.DFRMP2
+        log(f'Relaxed DF-MP2 density on CPU, {ncore} frozen core orbitals')
+        with cls(mf, frozen=ncore if ncore else None, auxbasis=mp2_auxbasis(mol)) as pt:
+            pt.kernel()
+            energy = pt.e_tot
+            dm_mp2 = np.asarray(pt.make_rdm1_relaxed(ao_repr=True))
+        if unrestricted:
+            densities['Total MP2 Density'] = dm_mp2[0] + dm_mp2[1]
+            densities['Spin MP2 Density'] = dm_mp2[0] - dm_mp2[1]
+        else:
+            densities['Total MP2 Density'] = dm_mp2
+        dm_final = densities['Total MP2 Density']
+        label = 'MP2'
+
+    pyscf_fchk.write_fchk(job['fchk'], mol, densities, energy=energy,
+                          mo_coeff=mf.mo_coeff, mo_energy=mf.mo_energy,
+                          method=('U' if unrestricted else 'R') + job['method'].upper(),
+                          basis_name=str(job['basis'])[:30])
+    log(f'Wrote {label} density to {job["fchk"]}')
+
+    # Dipole about the centre of mass (now the origin), as Psi4 prints it with
+    # PROPERTIES_ORIGIN COM. The "Dipole Moment: [D]" block is what
+    # electrostaticpotential.GrabQMDipoles reads.
+    d = dipole_debye(mol, dm_final, np.zeros(3))
+    log(f'{label} Dipole Moment: [D]')
+    log(f'     X: {d[0]:12.7f}      Y: {d[1]:12.7f}      Z: {d[2]:12.7f}     Total: {np.linalg.norm(d):12.7f}')
+    log(f'Final Energy: {float(energy)}')
+
+
 def main(jobfile):
     start = time.time()
     with open(jobfile) as f:
@@ -240,6 +398,8 @@ def main(jobfile):
             return 1
     elif job['task'] == 'sp':
         run_sp(job, mol, kind, xc, device)
+    elif job['task'] == 'density':
+        run_density(job, mol, kind, xc, device)
     else:
         raise ValueError(f'unknown task {job["task"]}')
 

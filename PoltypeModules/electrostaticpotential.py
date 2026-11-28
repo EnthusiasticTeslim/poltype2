@@ -146,7 +146,11 @@ def CreatePsi4ESPInputFile(poltype,comfilecoords,comfilename,mol,maxdisk,maxmem,
     tempread.close()
     inputname=comfilename.replace('.com','.psi4')
     temp=open(inputname,'w')
-    if not (poltype.sameleveldmaesp and makecube):
+    # With sameleveldmaesp the ESP job reuses the wavefunction the psi4 DMA job
+    # saved (dma.wfn.npy). A PySCF DMA job (use_pyscf) does not write one, so
+    # the ESP job then runs its own single point.
+    reusedmawfn=poltype.sameleveldmaesp and makecube and not poltype.use_pyscf
+    if not reusedmawfn:
         temp.write('molecule { '+'\n')
         temp.write('%d %d\n' % (charge, mol.GetTotalSpinMultiplicity()))
         for lineidx in range(len(results)):
@@ -169,7 +173,7 @@ def CreatePsi4ESPInputFile(poltype,comfilecoords,comfilename,mol,maxdisk,maxmem,
     temp.write('set freeze_core True'+'\n')
     temp.write('set PROPERTIES_ORIGIN ["COM"]'+'\n')
     temp.write("set cubeprop_tasks ['esp']"+'\n')
-    if not (poltype.sameleveldmaesp and makecube):
+    if not reusedmawfn:
         opt.WritePsi4BasisBlock(poltype,temp,poltype.espbasisset,poltype.iodineespbasisset,mol.GetSpacedFormula())
         if poltype.allowradicals:
             temp.write('set reference uhf '+'\n')
@@ -553,10 +557,12 @@ def SPForDMA(poltype,optmol,mol):
     Intent:
     Input:
     Output:
-    Referenced By: 
-    Description: 
+    Referenced By:
+    Description:
     """
-    if poltype.use_gaus==False or poltype.use_gausoptonly==True:
+    if poltype.use_pyscf:
+        SPForDMAPySCF(poltype,mol)
+    elif poltype.use_gaus==False or poltype.use_gausoptonly==True:
 
         gen_comfile(poltype,poltype.comdmafname.replace('.com','_temp.com'),poltype.numproc,poltype.maxmem,poltype.maxdisk,poltype.chkdmafname,poltype.comtmp,optmol)
         term,error=poltype.CheckNormalTermination(poltype.logdmafname,errormessages=None,skiperrors=True)
@@ -605,6 +611,40 @@ def SPForDMA(poltype,optmol,mol):
             term,error=poltype.CheckNormalTermination(poltype.logdmafname)
             if error:
                 poltype.RaiseOutputFileError(poltype.logdmafname) 
+
+
+def SPForDMAPySCF(poltype,mol):
+    """
+    Intent: Gas phase single point for GDMA with PySCF (use_pyscf).
+    Input: The molecule.
+    Output: The DMA log (poltype.logdmafname) and fchk file (poltype.fckdmafname).
+    Referenced By: SPForDMA
+    Description: pyscf_driver.py writes the density (the relaxed MP2 density
+    for MP2) to a Gaussian style fchk file, which GDMA reads as it reads the
+    ones written by formchk or psi4. The log prints the dipole moment the
+    way psi4 does, for GrabQMDipoles.
+    """
+    import pyscf_setup
+    if os.path.isfile(poltype.logdmafname) and os.path.isfile(poltype.fckdmafname):
+        term,error=poltype.CheckNormalTermination(poltype.logdmafname,errormessages=None,skiperrors=True)
+        if term:
+            return
+    jobfile=poltype.comdmafname.replace('.com','_pyscf.json')
+    xyzfile=poltype.logoptfname.replace('.log','.xyz')
+    pyscf_setup.write_density_job(poltype,jobfile,xyzfile,poltype.fckdmafname,poltype.dmamethod,
+                                  poltype.dmabasisset,poltype.iodinedmabasisset,mol,poltype.totalcharge)
+    cmdstr=pyscf_setup.driver_command(os.path.join(os.getcwd(),jobfile),os.path.join(os.getcwd(),poltype.logdmafname))
+    if poltype.checkinputonly==True:
+        sys.exit()
+    poltype.WriteToLog("Gas Phase Single Point for GDMA")
+    poltype.WriteToLog('The software PySCF will be used to do the DMA single point')
+    if os.path.isfile(poltype.logdmafname):
+        os.remove(poltype.logdmafname)
+    jobtooutputlog={cmdstr:os.path.join(os.getcwd(),poltype.logdmafname)}
+    finishedjobs,errorjobs=poltype.CallJobsSeriallyLocalHost(jobtooutputlog,False)
+    term,error=poltype.CheckNormalTermination(poltype.logdmafname)
+    if error or not term:
+        poltype.RaiseOutputFileError(poltype.logdmafname)
 
 
 def SPForESP(poltype,optmolist,molist,xyzfnamelist,keyfnamelist):
