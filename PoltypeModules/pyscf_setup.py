@@ -139,7 +139,7 @@ class PySCF_init_setup():
         return
 
 
-    def write_PySCF_input(self,is_opt=True,is_frag=False,method=None,basis=None,pcm=True):
+    def write_PySCF_input(self,is_opt=True,is_frag=False,method=None,basis=None,pcm=True,iodinebasis=None):
 
         """
         This function writes the PySCF job file (JSON) read by pyscf_driver.py.
@@ -157,6 +157,8 @@ class PySCF_init_setup():
             -   method: QM method; defaults to pyscf_opt_meth (string or None)
             -   basis: basis set; defaults as described below (string or None)
             -   pcm: run with the PCM solvent model (bool)
+            -   iodinebasis: basis set for iodine, if the molecule has any
+                (string or None)
 
         """
 
@@ -189,6 +191,16 @@ class PySCF_init_setup():
         if method is None:
             method = self.pol_obj.pyscf_opt_meth
 
+        # PySCF has no MP2 gradients with PCM; PCM optimizations then use
+        # pyscf_opt_meth, as the PCM optimizations here always have.
+        if is_opt and pcm and method.strip().upper() == 'MP2':
+            self.pol_obj.WriteToLog(f'WARNING: MP2 optimizations with PCM are not available in PySCF; '
+                                    f'using {self.pol_obj.pyscf_opt_meth} for this optimization.')
+            method = self.pol_obj.pyscf_opt_meth
+
+        if iodinebasis:
+            basis = basis_for(basis, iodinebasis, self.mol_obj)
+
         # Define the charge of the molecule 
         # Either given as input or determine with mol object
         if self.mol_data_init['charge'] == None:
@@ -204,8 +216,8 @@ class PySCF_init_setup():
             'spin': int(self.mol_obj.GetTotalSpinMultiplicity())-1,
             'method': method,
             'basis': basis,
-            # The PCM jobs have always been run unrestricted
-            'reference': 'unrestricted' if pcm else 'auto',
+            # The PCM jobs have always been run unrestricted (outside use_pyscf)
+            'reference': 'unrestricted' if (pcm and not getattr(self.pol_obj, 'use_pyscf', False)) else 'auto',
             'density_fit': True,
             'solvent': None,
             'device': getattr(self.pol_obj, 'pyscf_device', 'auto'),
@@ -220,12 +232,25 @@ class PySCF_init_setup():
         if is_opt:
             job['constraints'] = self.PySCF_inp_const
             job['maxsteps'] = int(self.pol_obj.optmaxcycle)
+            # The same thresholds as the psi4 (geomeTRIC) optimizations
             if self.pol_obj.optconvergence == 'LOOSE':
                 job['convergence'] = {'convergence_energy': 1e-4,
                                       'convergence_grms': 1.7e-3,
                                       'convergence_gmax': 2.5e-3,
                                       'convergence_drms': 6.7e-3,
                                       'convergence_dmax': 1.0e-2}
+            elif self.pol_obj.optconvergence == 'VERYLOOSE':
+                job['convergence'] = {'convergence_energy': 2e-4,
+                                      'convergence_grms': 1.7e-3,
+                                      'convergence_gmax': 2.5e-3,
+                                      'convergence_drms': 1.0e-1,
+                                      'convergence_dmax': 2.0e-1}
+            elif self.pol_obj.optconvergence == 'NULL':
+                job['convergence'] = {'convergence_energy': 2e-4,
+                                      'convergence_grms': 1.0,
+                                      'convergence_gmax': 1.0,
+                                      'convergence_drms': 1.0e-1,
+                                      'convergence_dmax': 2.0e-1}
             else:
                 job['convergence'] = None
 

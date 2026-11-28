@@ -164,7 +164,9 @@ def build_scf(mol, job, kind, xc, device):
     solvent = job.get('solvent')
     if solvent:
         if kind == 'mp2':
-            raise RuntimeError('PCM is not supported with MP2 in the PySCF backend')
+            # MP2 gradients (optimizations) have no PCM in PySCF; single
+            # points run MP2 on a PCM HF reference instead (see run_sp)
+            raise RuntimeError('PCM is not supported with MP2 gradients in the PySCF backend')
         from pyscf import solvent as pyscf_solvent
         mf = pyscf_solvent.PCM(mf)
         mf.with_solvent.method = solvent.get('method', 'IEF-PCM')
@@ -239,20 +241,45 @@ def run_opt(job, mol, kind, xc, device, prefix):
     return conv
 
 
+def dfmp2_frozen_core(mf, mol):
+    """DF-MP2 with frozen core (psi4's default mp2_type DF with freeze_core True) on CPU PySCF."""
+    import numpy as np
+    from pyscf.data import elements
+    from pyscf.mp import dfmp2_native, dfump2_native
+    ncore = elements.chemcore(mol)
+    unrestricted = np.asarray(mf.mo_coeff).ndim == 3
+    cls = dfump2_native.DFUMP2 if unrestricted else dfmp2_native.DFRMP2
+    log(f'DF-MP2 on CPU, {ncore} frozen core orbitals')
+    return cls(mf, frozen=ncore if ncore else None, auxbasis=mp2_auxbasis(mol))
+
+
 def run_sp(job, mol, kind, xc, device):
+    """
+    Single point energy, as psi4's energy() gives it for the torsion scans:
+    density fitted SCF, and for MP2 DF-MP2 with frozen core. With PCM and
+    MP2 the correlation energy is computed with the orbitals of the PCM HF
+    reference (no solvent response in the MP2 part), which is what psi4 does.
+
+    For MP2 the "Final Energy" is the SCS-MP2 energy (opposite-spin 6/5,
+    same-spin 1/3): electrostaticpotential.GrabFinalPsi4Energy takes psi4's
+    "SCS Total Energy" whenever psi4 prints one, so the psi4 torsion scans
+    have always been fitted to SCS-MP2. Both energies are printed.
+    """
+    mf = build_scf(mol, job, 'hf' if kind == 'mp2' else kind, xc, device)
+    energy = mf.kernel()
+    if not mf.converged:
+        raise RuntimeError('SCF did not converge')
     if kind == 'mp2':
-        mf = build_scf(mol, job, 'mp2', None, device)
-        mf.kernel()
-        if not mf.converged:
-            raise RuntimeError('SCF did not converge')
         if device == 'gpu':
             mf = mf.to_cpu()
-        energy = mf.MP2().run().e_tot
-    else:
-        mf = build_scf(mol, job, kind, xc, device)
-        energy = mf.kernel()
-        if not mf.converged:
-            raise RuntimeError('SCF did not converge')
+        with dfmp2_frozen_core(mf, mol) as pt:
+            pt.kernel()
+            log(f'MP2 Total Energy: {float(pt.e_tot)}')
+            # same integrals, spin-component scaled
+            pt.ps, pt.pt = 6.0 / 5.0, 1.0 / 3.0
+            pt.calculate_energy()
+            energy = pt.e_tot
+            log(f'SCS-MP2 Total Energy: {float(energy)}')
     log(f'Final Energy: {float(energy)}')
 
 
@@ -353,12 +380,8 @@ def compute_density(job, mol, kind, xc, device):
               'label': 'SCF', 'energy': mf.e_tot, 'mf': mf}
 
     if kind == 'mp2':
-        from pyscf.data import elements
-        from pyscf.mp import dfmp2_native, dfump2_native
-        ncore = elements.chemcore(mol)
-        cls = dfump2_native.DFUMP2 if unrestricted else dfmp2_native.DFRMP2
-        log(f'Relaxed DF-MP2 density on CPU, {ncore} frozen core orbitals')
-        with cls(mf, frozen=ncore if ncore else None, auxbasis=mp2_auxbasis(mol)) as pt:
+        log('Relaxed DF-MP2 density')
+        with dfmp2_frozen_core(mf, mol) as pt:
             pt.kernel()
             energy = pt.e_tot
             dm_mp2 = np.asarray(pt.make_rdm1_relaxed(ao_repr=True))

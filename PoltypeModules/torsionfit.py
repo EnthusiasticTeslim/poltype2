@@ -177,16 +177,8 @@ def compute_qm_tor_energy(poltype,torset,mol,flatphaselist):
     WBOarray=[]
     phaseangle_list=[]
     
-    # Only use Gaussian when users require
-    if poltype.use_gaus or poltype.use_gausoptonly:
-      Soft = 'Gaussian'
-    # Otherwise use Psi4 
-    else:
-      Soft = 'Psi4' 
-    
-    # Replace Psi4 with PySCF when pcm is needed
-    if (poltype.optpcm==True or (poltype.optpcm==-1 and poltype.pcm)) and (Soft == 'Psi4') and (poltype.dont_use_pyscf==False):
-      Soft = 'PySCF'
+    # The program that ran the single points (see torsiongenerator.ExecuteSPJobs)
+    Soft = torgen.TorsionQMSoftware(poltype,poltype.torsppcm)
 
     
     for phaseangles in flatphaselist:

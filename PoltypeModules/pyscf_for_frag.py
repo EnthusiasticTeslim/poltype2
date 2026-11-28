@@ -4,7 +4,8 @@ from pyscf_setup import PySCF_post_run
 import os
 
 def setup_frag_opt(poltype,newtorset,toranglelist,\
-                    pre,inputmol,inputname,inputstruc):
+                    pre,inputmol,inputname,inputstruc,\
+                    method=None,basis=None,iodinebasis=None,pcm=True):
     
     """
     This function setup the PySCF file to do
@@ -18,6 +19,9 @@ def setup_frag_opt(poltype,newtorset,toranglelist,\
         -   inputmol: molecule object (babel or rdkit mol obj)
         -   inputname: name of the input file (string)
         -   inputstruc: name if the file with input geometry (string)
+        -   method, basis, iodinebasis, pcm: level of theory; by default
+            the PCM job with pyscf_opt_meth this path has always run
+            (see PySCF_init_setup.write_PySCF_input)
 
     Outputs:
         -   Opt_prep.PySCF_inp_file: Name of PySCF input file
@@ -40,7 +44,7 @@ def setup_frag_opt(poltype,newtorset,toranglelist,\
     Opt_prep.write_geometric_tor_const(pre,newtorset)
 
     # Write the PySCF input file: is_opt = True, is_frag = True
-    Opt_prep.write_PySCF_input(True,True)
+    Opt_prep.write_PySCF_input(True,True,method=method,basis=basis,pcm=pcm,iodinebasis=iodinebasis)
 
     # Define the command to run
     cmd = Opt_prep.run_command()
@@ -68,7 +72,7 @@ def read_frag_opt(poltype,outputlog,mol):
     Opt_post.read_out()
 
 
-def setup_frag_sp(poltype,inputmol,inputstruc,pre):
+def setup_frag_sp(poltype,inputmol,inputstruc,pre,method=None,basis=None,iodinebasis=None,pcm=True):
 
     """
     This function set up the fragment SP calculation
@@ -78,6 +82,8 @@ def setup_frag_sp(poltype,inputmol,inputstruc,pre):
         -   inputmol: molecule object (babel or rdkit mol obj)
         -   inputstruc: name if the file with input geometry (string)
         -   pre: prefix name (string)
+        -   method, basis, iodinebasis, pcm: level of theory; by default
+            the PCM job with pyscf_opt_meth this path has always run
 
     Outputs:
         -   Opt_prep.PySCF_inp_file: Name of PySCF input file
@@ -97,7 +103,7 @@ def setup_frag_sp(poltype,inputmol,inputstruc,pre):
     Opt_prep.PySCF_inp_xyz = inputstruc
 
     # Write the PySCF input file: is_opt = False, is_frag = True
-    Opt_prep.write_PySCF_input(False,True)
+    Opt_prep.write_PySCF_input(False,True,method=method,basis=basis,pcm=pcm,iodinebasis=iodinebasis)
 
     # Define the command to run
     cmd = Opt_prep.run_command()

@@ -110,6 +110,33 @@ def DefaultMaxRange(poltype,torsions):
             poltype.rotbndtomaxrange[key]=360
 
 
+def TorsionQMSoftware(poltype,pcmflag):
+    """
+    Intent: Choose the QM program for a torsion optimization or single point.
+    Input: The PCM flag of that step (toroptpcm for optimizations, torsppcm
+    for single points): True, False, or -1 (follow poltype.pcm).
+    Output: 'Gaussian', 'PySCF' or 'Psi4'.
+    Referenced By: GenerateTorsionOptInputFile, ExecuteSPJobs, torsionfit.compute_qm_tor_energy
+    Description: Gaussian when asked for; PySCF for every QM step with
+    use_pyscf, and otherwise for the steps that run with PCM (unless
+    dont_use_pyscf); psi4 for the rest.
+    """
+    if poltype.use_gaus or poltype.use_gausoptonly:
+        return 'Gaussian'
+    if poltype.use_pyscf:
+        return 'PySCF'
+    if (pcmflag==True or (pcmflag==-1 and poltype.pcm)) and poltype.dont_use_pyscf==False:
+        return 'PySCF'
+    return 'Psi4'
+
+
+def UsePCM(poltype,pcmflag):
+    """
+    Intent: Whether a step with this PCM flag (True, False or -1) runs with PCM.
+    """
+    return pcmflag==True or (pcmflag==-1 and poltype.pcm)
+
+
 def ExecuteOptJobs(poltype,listofstructurestorunQM,phaselist,optmol,torset,variabletorlist,torsionrestraint,mol,currentopt,optlogtophaseangle):
     """
     Intent:
@@ -135,7 +162,11 @@ def ExecuteOptJobs(poltype,listofstructurestorunQM,phaselist,optmol,torset,varia
         inputfilepath=os.path.join(os.getcwd(),inputname)
         if finished==True and 'opt' in outputlog:
             if poltype.toroptmethod!='xtb' and poltype.toroptmethod!='ANI' and poltype.toroptmethod!='AMOEBA':
-                opt.GrabFinalXYZStructure(poltype,outputlog,outputlog.replace('.log','.xyz'),mol)
+                if 'pyscf' in outputlog:
+                    from pyscf_for_frag import read_frag_opt
+                    read_frag_opt(poltype,outputlog,mol)
+                else:
+                    opt.GrabFinalXYZStructure(poltype,outputlog,outputlog.replace('.log','.xyz'),mol)
             
         if finished==False and (poltype.tordebugmode==False and poltype.toroptdebugmode==False):
             listofjobs.append(cmdstr)
@@ -186,16 +217,9 @@ def ExecuteSPJobs(poltype,optoutputlogs,phaselist,optmol,torset,variabletorlist,
     outputfilenames=[]
     executables=[]
     
-    # Only use Gaussian when users require
-    if poltype.use_gaus or poltype.use_gausoptonly:
-      Soft = 'Gaussian'
-    # Otherwise use Psi4 
-    else:
-      Soft = 'Psi4' 
-    
-    # Replace Psi4 with PySCF when pcm is needed
-    if (poltype.optpcm==True or (poltype.optpcm==-1 and poltype.pcm)) and (Soft == 'Psi4') and (poltype.dont_use_pyscf==False):
-      Soft = 'PySCF'
+    # Gaussian when asked for, PySCF with use_pyscf or for PCM single
+    # points (torsppcm), psi4 otherwise
+    Soft = TorsionQMSoftware(poltype,poltype.torsppcm)
 
 
     for i in range(len(optoutputlogs)):
@@ -250,7 +274,13 @@ def ExecuteSPJobs(poltype,optoutputlogs,phaselist,optmol,torset,variabletorlist,
 
             from pyscf_for_frag import setup_frag_sp
 
-            inputname,outputname,cmdstr= setup_frag_sp(poltype,optmol,prevstrctfname,pre)
+            if poltype.use_pyscf:
+                inputname,outputname,cmdstr= setup_frag_sp(poltype,optmol,prevstrctfname,pre,
+                                                           method=poltype.torspmethod,basis=poltype.torspbasisset,
+                                                           iodinebasis=poltype.iodinetorspbasisset,
+                                                           pcm=UsePCM(poltype,poltype.torsppcm))
+            else:
+                inputname,outputname,cmdstr= setup_frag_sp(poltype,optmol,prevstrctfname,pre)
 
         finished,error=poltype.CheckNormalTermination(outputname,errormessages=None,skiperrors=True)
         inputfilepath=os.path.join(os.getcwd(),inputname)
@@ -356,11 +386,7 @@ def GenerateTorsionOptInputFile(poltype,torxyzfname,torset,phaseangles,optmol,va
     Description: 
     """
 
-    if poltype.use_gaus==False and poltype.use_gausoptonly==False:
-        if (poltype.toroptpcm==True or (poltype.toroptpcm==-1 and poltype.pcm)) and (poltype.dont_use_pyscf==False):
-            Soft = 'PySCF'
-        else:
-            Soft = 'Psi4'
+    Soft = TorsionQMSoftware(poltype,poltype.toroptpcm)
 
     # Case: AMOEBA
     if poltype.toroptmethod=='AMOEBA':
@@ -497,8 +523,15 @@ def GenerateTorsionOptInputFile(poltype,torxyzfname,torset,phaseangles,optmol,va
             toranglelist=GrabTorsionAngles(poltype,newtorset,inputmol)
 
             from pyscf_for_frag import setup_frag_opt
-            inputname,outputname,cmdstr = setup_frag_opt(poltype,newtorset,toranglelist,\
-                                            pre,inputmol,inputname,inputstruct)
+            if poltype.use_pyscf:
+                inputname,outputname,cmdstr = setup_frag_opt(poltype,newtorset,toranglelist,\
+                                                pre,inputmol,inputname,inputstruct,
+                                                method=poltype.toroptmethod,basis=poltype.toroptbasisset,
+                                                iodinebasis=poltype.iodinetoroptbasisset,
+                                                pcm=UsePCM(poltype,poltype.toroptpcm))
+            else:
+                inputname,outputname,cmdstr = setup_frag_opt(poltype,newtorset,toranglelist,\
+                                                pre,inputmol,inputname,inputstruct)
 
             executable='python'
 
