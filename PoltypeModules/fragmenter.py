@@ -1770,6 +1770,35 @@ def mol_with_atom_index_removed(poltype,mol):
 
 
 
+def GenerateWBOMatrixPySCF(poltype,molecule,moleculebabel,structfname,charge):
+    """
+    Intent: The HF/MINIX Wiberg bond order job of GenerateWBOMatrix, with
+    PySCF (use_pyscf).
+    Input: rdkit and openbabel molecules, xyz file of the structure, charge.
+    Output: The WBO matrix, the job log.
+    Description: pyscf_driver.py (task "wbo") runs HF/MINIX with exact
+    integrals (MINIX is shipped in PoltypeModules/basis, PySCF has no copy)
+    and prints the Wiberg-Lowdin indices in psi4's layout, so
+    GrabWBOMatrixPsi4 reads them; iodine gets iodineespbasisset, as in the
+    psi4 job. The bond orders agree with psi4's to about 1e-5.
+    """
+    import pyscf_setup
+    jobfile=poltype.comespfname.replace('.com','_frag_pyscf.json')
+    outputname=poltype.comespfname.replace('.com','_frag.log')
+    finished,error=poltype.CheckNormalTermination(outputname,errormessages=None,skiperrors=True)
+    if not finished:
+        pyscf_setup.write_density_job(poltype,jobfile,structfname,None,'HF','MINIX',
+                                      poltype.iodineespbasisset,moleculebabel,charge,
+                                      task='wbo',density_fit=False)
+        cmdstr=pyscf_setup.driver_command(os.path.join(os.getcwd(),jobfile),os.path.join(os.getcwd(),outputname))
+        if os.path.isfile(outputname):
+            os.remove(outputname)
+        poltype.call_subsystem([cmdstr],True)
+        finishedjobs,errorjobs=poltype.WaitForTermination({cmdstr:outputname},False)
+    WBOmatrix=GrabWBOMatrixPsi4(poltype,outputname,molecule)
+    return WBOmatrix,outputname
+
+
 def GenerateWBOMatrix(poltype,molecule,moleculebabel,structfname):
     """
     Intent:
@@ -1785,6 +1814,16 @@ def GenerateWBOMatrix(poltype,molecule,moleculebabel,structfname):
     poltype.espmethod='HF'
     poltype.espbasisset='MINIX'
     charge=Chem.rdmolops.GetFormalCharge(molecule)
+    if poltype.use_pyscf:
+        outputname=poltype.comespfname.replace('.com','_frag.log')
+        try:
+            WBOmatrix,outputname=GenerateWBOMatrixPySCF(poltype,molecule,moleculebabel,structfname,charge)
+        except Exception as e:
+            poltype.WriteToLog('PySCF WBO job failed: '+repr(e))
+            error=True
+        poltype.espmethod=curespmethod
+        poltype.espbasisset=curspbasisset
+        return WBOmatrix,outputname,error
     inputname,outputname=esp.CreatePsi4ESPInputFile(poltype,structfname,poltype.comespfname.replace('.com','_frag.com'),moleculebabel,poltype.maxdisk,poltype.maxmem,poltype.numproc,charge,False)
     finished,error=poltype.CheckNormalTermination(outputname)
     cmdstr=' '.join(['psi4 ',poltype.psi4_args,inputname,outputname])

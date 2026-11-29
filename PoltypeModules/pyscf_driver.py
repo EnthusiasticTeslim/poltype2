@@ -37,6 +37,8 @@ Job keys:
     save_density  "density"/"esp": also save the density (.npz) here
     density_file  "esp": use this saved density if it is for the same
                   geometry and level, instead of running the single point
+    task "wbo"    SCF single point printing Wiberg-Lowdin bond indices in
+                  psi4's layout (fragmenter, HF/MINIX)
     grid, esp_out "esp": grid points (Angstrom, "x y z" per line) and the
                   file to write the potential to (atomic units, one value
                   per line), i.e. psi4's grid.dat and grid_esp.dat
@@ -122,21 +124,46 @@ def uses_cartesian_d(basis):
     return bool(re.match(r'^(3-21|6-31)(\+|g)', name))
 
 
-def build_mol(job, xyz=None):
+BUNDLED_BASIS = ('minix',)
+
+
+def _named_basis(name, element):
+    """A basis set name, or for a bundled one the parsed shells of element."""
+    if str(name).lower() in BUNDLED_BASIS:
+        from pyscf.gto.basis import parse_gaussian
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'basis', str(name).lower() + '.gbs')
+        return parse_gaussian.load(path, _real_symbol(element))
+    return name
+
+
+def build_mol(job, xyz=None, charge=None, spin=None, basis=None):
     """
     basis is a basis set name, or a dict of element -> name with an optional
     'default' entry (e.g. {"default": "6-311G**", "I": "def2-svp"}).
+    xyz may be a file or an atom list; ghost atoms ("ghost-O") get the basis
+    set of their element and no ECP. charge, spin and basis override the job's.
     """
     from pyscf import gto
-    basis = job['basis']
+    basis = job['basis'] if basis is None else basis
     if isinstance(basis, dict):
         names = dict(basis)
         main = names.get('default', next(iter(names.values())))
     else:
         names = {'default': basis}
         main = basis
-    common = dict(atom=xyz or job['xyz'], basis=basis, charge=int(job['charge']),
-                  spin=int(job['spin']), unit='A', cart=uses_cartesian_d(main),
+    # basis sets shipped with Poltype (PoltypeModules/basis/<name>.gbs), e.g.
+    # MINIX, which PySCF does not have; give them per element
+    if any(str(n).lower() in BUNDLED_BASIS for n in names.values()):
+        probe = gto.M(atom=xyz or job['xyz'], basis='sto-3g', unit='A', verbose=0,
+                      charge=int(job['charge'] if charge is None else charge),
+                      spin=int(job['spin'] if spin is None else spin))
+        basis = {el: _named_basis(names.get(_real_symbol(el), names.get('default', main)), el)
+                 for el in set(probe.elements)}
+        names = {_real_symbol(el): str(names.get(_real_symbol(el), names.get('default', main)))
+                 for el in set(probe.elements)}
+    common = dict(atom=xyz or job['xyz'], basis=basis,
+                  charge=int(job['charge'] if charge is None else charge),
+                  spin=int(job['spin'] if spin is None else spin), unit='A', cart=uses_cartesian_d(main),
                   max_memory=job.get('max_memory_mb', 4000))
     # def2 basis sets come with effective core potentials for the elements past
     # Kr (e.g. iodine); those have to be passed as well.
@@ -297,28 +324,65 @@ def _ri_name(basis):
     return n + '-ri'
 
 
+def _real_symbol(symbol):
+    """Element of a (possibly ghost) atom symbol: 'GHOST-O' -> 'O'."""
+    return symbol[6:] if symbol.upper().startswith('GHOST-') else symbol
+
+
 def mp2_auxbasis(mol):
-    """Per-element RI basis for DF-MP2; elements without a predefined one get an even-tempered set."""
+    """
+    Per-element RI basis for DF-MP2; elements without a predefined one get an
+    even-tempered set. Ghost atoms get exactly the set of their element, so
+    the counterpoise monomer and dimer jobs fit with the same functions.
+    """
+    import warnings
     from pyscf import gto, df
     names = dict(mol.basis) if isinstance(mol.basis, dict) else {'default': mol.basis}
-    aux, etb = {}, None
-    import warnings
-    for el in sorted(set(mol.elements)):
-        candidate = _ri_name(names.get(el, names.get('default')))
-        try:
-            # PySCF warns (suggesting basis-set-exchange) when a set lacks the element
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore')
-                gto.basis.load(candidate, el)
-            aux[el] = candidate
-        except Exception:
-            # e.g. PySCF's def2-*-ri sets stop at Kr, so iodine lands here
-            if etb is None:
-                etb = df.addons.aug_etb(mol)
-            aux[el] = etb[el]
-            candidate = 'even-tempered'
-        log(f'DF-MP2 auxiliary basis for {el}: {candidate}')
+    aux, chosen, etb = {}, {}, None
+    for el in sorted(set(mol.elements), key=lambda e: (_real_symbol(e), e)):
+        real = _real_symbol(el)
+        if real not in chosen:
+            name = names.get(real, names.get('default'))
+            # a basis given as shells (e.g. bundled MINIX) has no named RI set
+            candidate = _ri_name(name) if isinstance(name, str) else 'none'
+            try:
+                # PySCF warns (suggesting basis-set-exchange) when a set lacks the element
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore')
+                    gto.basis.load(candidate, real)
+                chosen[real] = candidate
+            except Exception:
+                # e.g. PySCF's def2-*-ri sets stop at Kr, so iodine lands here.
+                # Built for the molecule with all ghosts made real, so that an
+                # element present only as ghosts gets the same set.
+                if etb is None:
+                    etb = df.addons.aug_etb(_without_ghosts(mol, keep_ghost_atoms=True))
+                chosen[real] = etb[real]
+                candidate = 'even-tempered'
+            log(f'DF-MP2 auxiliary basis for {real}: {candidate}')
+        aux[el] = chosen[real]
     return aux
+
+
+def _without_ghosts(mol, keep_ghost_atoms=False):
+    """
+    Copy of mol with only its real atoms, or (keep_ghost_atoms) with the
+    ghost atoms made real; charge 0 and the lowest spin that fits.
+    """
+    from pyscf import gto
+    atoms = []
+    for i in range(mol.natm):
+        sym = mol.atom_symbol(i)
+        if sym.upper().startswith('GHOST-') and not keep_ghost_atoms:
+            continue
+        atoms.append((_real_symbol(sym), mol.atom_coord(i)))
+    for spin in (0, 1):
+        try:
+            return gto.M(atom=atoms, basis=mol.basis, ecp=mol.ecp, unit='Bohr',
+                         cart=mol.cart, spin=spin, verbose=0)
+        except RuntimeError:
+            continue
+    raise RuntimeError('could not build the molecule without ghost atoms')
 
 
 def dipole_debye(mol, dm, origin):
@@ -479,6 +543,195 @@ def esp_on_grid(mol, dm, points, device, max_memory_mb=4000):
     return vnuc - velec
 
 
+def _expand_basis(basis):
+    """
+    Basis sets of a psi4 style basis name with a zeta bracket, e.g.
+    "aug-cc-pV[TQ]Z" -> [("aug-cc-pVTZ", 3), ("aug-cc-pVQZ", 4)]; a plain name
+    gives one entry (zeta None). A dict basis expands its 'default' entry.
+    """
+    zetas = {'D': 2, 'T': 3, 'Q': 4, '5': 5, '6': 6}
+    main = basis.get('default') if isinstance(basis, dict) else basis
+    m = re.match(r'^(.*)\[([DTQ56]+)\](.*)$', main, re.IGNORECASE)
+    if not m:
+        return [(basis, None)]
+    out = []
+    for z in m.group(2).upper():
+        name = m.group(1) + z + m.group(3)
+        if isinstance(basis, dict):
+            name = dict(basis, default=name)
+        out.append((name, zetas[z]))
+    return out
+
+
+def _patch_dispersion_for_ghosts(mf, mol):
+    """
+    PySCF hands ghost atoms to DFT-D3/D4 as element 0, which crashes the
+    library; the dispersion of a monomer in the dimer basis is that of its
+    real atoms alone (as in psi4), so compute it on those.
+    """
+    import types
+    if not any(s.upper().startswith('GHOST-') for s in mol.elements):
+        return mf
+    if not hasattr(mf, 'xc'):
+        return mf
+    real = _without_ghosts(mol)
+
+    def get_dispersion(self, *args, **kwargs):
+        from pyscf import dft
+        sub = dft.RKS(real, xc=self.xc) if real.spin == 0 else dft.UKS(real, xc=self.xc)
+        if getattr(self, 'disp', None) is not None:
+            sub.disp = self.disp
+        return sub.get_dispersion()
+
+    mf.get_dispersion = types.MethodType(get_dispersion, mf)
+    return mf
+
+
+def _cp_energies(job, atoms, charge, spin, basis, kind, xc, device):
+    """(SCF or DFT energy, MP2 correlation energy or 0) of one counterpoise piece."""
+    mol = build_mol(job, xyz=atoms, charge=charge, spin=spin, basis=basis)
+    mf = build_scf(mol, job, 'hf' if kind == 'mp2' else kind, xc, device)
+    mf = _patch_dispersion_for_ghosts(mf, mol)
+    e_scf = mf.kernel()
+    if not mf.converged:
+        raise RuntimeError('SCF did not converge')
+    e_corr = 0.0
+    if kind == 'mp2':
+        if device == 'gpu':
+            mf = mf.to_cpu()
+        with dfmp2_frozen_core(mf, mol) as pt:
+            e_corr = pt.kernel()
+    return float(e_scf), float(e_corr)
+
+
+def read_xyz_atoms(path):
+    """[(symbol, (x, y, z)), ...] from an xyz file (Angstrom)."""
+    with open(path) as f:
+        lines = f.read().splitlines()
+    n = int(lines[0].split()[0])
+    atoms = []
+    for line in lines[2:2 + n]:
+        w = line.split()
+        atoms.append((w[0], tuple(float(v) for v in w[1:4])))
+    return atoms
+
+
+def run_cp(job, kind, xc, device):
+    """
+    Counterpoise corrected interaction energy of a dimer, as psi4's
+    energy(method, bsse_type='cp') returns it for the vdW fit:
+    E(AB) - E(A in the AB basis) - E(B in the AB basis), the partner
+    atoms of each monomer being ghost atoms. The first natoms_a atoms are
+    monomer A (charge, spin), the rest monomer B (charge_b, spin_b).
+    MP2 is DF-MP2 with frozen core (plain MP2, not SCS: psi4 returns the
+    MP2 interaction energy). A zeta bracket in the basis ("aug-cc-pV[TQ]Z")
+    is extrapolated as psi4's cbs does by default for two basis sets: for
+    MP2 the SCF part is taken from the larger basis (xtpl_highest_1) and the
+    correlation part extrapolated with corl_xtpl_helgaker_2 (alpha 3); for
+    HF/DFT the energy is extrapolated with scf_xtpl_helgaker_2 (alpha 1.63).
+    Prints "CP Energy = <Hartree>", read by vdwfit.ReadCounterPoiseAndWriteQMData.
+    """
+    import math
+    atoms = read_xyz_atoms(job['xyz'])
+    na = int(job['natoms_a'])
+    A, B = atoms[:na], atoms[na:]
+    ghost = lambda part: [('ghost-' + s, c) for s, c in part]
+    qa, sa = int(job['charge']), int(job['spin'])
+    qb, sb = int(job.get('charge_b', 0)), int(job.get('spin_b', 0))
+    pieces = [('dimer', A + B, qa + qb, sa + sb),
+              ('monomer A', A + ghost(B), qa, sa),
+              ('monomer B', ghost(A) + B, qb, sb)]
+
+    results = []
+    for basis, zeta in _expand_basis(job['basis']):
+        e = {}
+        for name, at, q, sp in pieces:
+            e[name] = _cp_energies(job, at, q, sp, basis, kind, xc, device)
+            log(f'{name:9s} {str(basis):30s} E(SCF) = {e[name][0]:.10f}  E(corr) = {e[name][1]:.10f}')
+        int_scf = e['dimer'][0] - e['monomer A'][0] - e['monomer B'][0]
+        int_corr = e['dimer'][1] - e['monomer A'][1] - e['monomer B'][1]
+        log(f'Interaction energy ({basis}): SCF {int_scf:.10f}  corr {int_corr:.10f}  total {int_scf + int_corr:.10f}')
+        results.append((zeta, int_scf, int_corr))
+
+    if len(results) == 1:
+        energy = results[0][1] + results[0][2]
+    elif len(results) == 2:
+        (zlo, scf_lo, corr_lo), (zhi, scf_hi, corr_hi) = results
+        if kind == 'mp2':
+            scf_cbs = scf_hi
+            corr_cbs = (corr_hi * zhi ** 3 - corr_lo * zlo ** 3) / (zhi ** 3 - zlo ** 3)
+        else:
+            alpha = 1.63
+            beta = (scf_hi - scf_lo) / (math.exp(-alpha * zlo) * (math.exp(-alpha) - 1))
+            scf_cbs = scf_hi - beta * math.exp(-alpha * zhi)
+            corr_cbs = 0.0
+        log(f'Extrapolated: SCF {scf_cbs:.10f}  corr {corr_cbs:.10f}')
+        energy = scf_cbs + corr_cbs
+    else:
+        raise ValueError('only one or two basis sets can be extrapolated')
+    log(f'CP Energy = {energy:.10f}')
+
+
+def wiberg_lowdin(mol, dm):
+    """
+    Wiberg bond indices in the Lowdin orthogonalized basis, as psi4's
+    oeprop WIBERG_LOWDIN_INDICES: W_AB = sum over mu on A, nu on B of
+    (S^1/2 P S^1/2)_mu,nu^2 for the total density P; for an unrestricted
+    density 2 * (alpha^2 + beta^2) terms, which is the same for closed shells.
+    """
+    import numpy as np
+    s = mol.intor_symmetric('int1e_ovlp')
+    w, v = np.linalg.eigh(s)
+    s_half = (v * np.sqrt(w)) @ v.T
+    dm = np.asarray(dm)
+    if dm.ndim == 3:
+        q2 = 2.0 * ((s_half @ dm[0] @ s_half) ** 2 + (s_half @ dm[1] @ s_half) ** 2)
+    else:
+        q2 = (s_half @ dm @ s_half) ** 2
+    sl = mol.aoslice_by_atom()
+    n = mol.natm
+    wbo = np.zeros((n, n))
+    for i in range(n):
+        for j in range(n):
+            if i != j:
+                wbo[i, j] = q2[sl[i, 2]:sl[i, 3], sl[j, 2]:sl[j, 3]].sum()
+    return wbo
+
+
+def run_wbo(job, mol, kind, xc, device):
+    """
+    SCF single point that prints the Wiberg-Lowdin bond indices in psi4's
+    layout ("Wiberg Bond Indices ..." column blocks of 5, ending with
+    "Atomic Valences:"), so fragmenter.GrabWBOMatrixPsi4 reads them as it
+    reads psi4's. Used by the fragmenter (HF/MINIX).
+    """
+    import numpy as np
+    mf = build_scf(mol, job, kind, xc, device)
+    energy = mf.kernel()
+    if not mf.converged:
+        raise RuntimeError('SCF did not converge')
+    if device == 'gpu':
+        mf = mf.to_cpu()
+    wbo = wiberg_lowdin(mol, mf.make_rdm1())
+    log(f'Final Energy: {float(energy)}')
+    log()
+    log('  Wiberg Bond Indices using Orthogonal Lowdin Orbitals:')
+    log()
+    n = mol.natm
+    for c0 in range(0, n, 5):
+        cols = range(c0, min(c0 + 5, n))
+        log()
+        log('       ' + ''.join(f'{c + 1:>20d}' for c in cols))
+        log()
+        for r in range(n):
+            log(f'{r + 1:5d}  ' + ''.join(f'{wbo[r, c]:20.14f}' for c in cols))
+        log()
+    log()
+    log('  Atomic Valences: ')
+    val = wbo.sum(axis=1)
+    log('  ' + ' '.join(f'{v:.6f}' for v in val))
+
+
 def run_density(job, mol, kind, xc, device):
     """Single point that writes the density to a Gaussian fchk file for GDMA, and prints the dipole."""
     center_on_com(mol)
@@ -532,6 +785,13 @@ def main(jobfile):
     log(f'Poltype PySCF job: task={job["task"]} method={job["method"]} basis={job["basis"]} '
         f'device={device} solvent={"PCM" if job.get("solvent") else "none"}')
 
+    if job['task'] == 'cp':
+        # builds its own dimer and monomer molecules
+        run_cp(job, kind, xc, device)
+        log(f'Wall time: {time.time() - start:.1f} s')
+        log('Normal Termination')
+        return 0
+
     mol = build_mol(job)
     if job['task'] == 'opt':
         conv = run_opt(job, mol, kind, xc, device, prefix)
@@ -544,6 +804,8 @@ def main(jobfile):
         run_density(job, mol, kind, xc, device)
     elif job['task'] == 'esp':
         run_esp(job, mol, kind, xc, device)
+    elif job['task'] == 'wbo':
+        run_wbo(job, mol, kind, xc, device)
     else:
         raise ValueError(f'unknown task {job["task"]}')
 

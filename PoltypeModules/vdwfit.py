@@ -277,7 +277,9 @@ def myFUNC(params,poltype,vdwtypes,idxtotype,count):
     for cmdidx in range(len(cmdarray)):
         cmd=cmdarray[cmdidx]
         filename=filenamearray[cmdidx]
-        temp={cmd:filename} 
+        temp={cmd:filename}
+        # run analyze, then wait for its output (WaitForTermination does not submit)
+        poltype.call_subsystem([cmd],True)
         finishedjobs,errorjobs=poltype.WaitForTermination(temp,False)
 
     ReadAnalyzeEnergiesWriteOut(poltype,filenamearray)
@@ -1045,6 +1047,34 @@ def CreatePsi4SPInputFile(poltype,TXYZ,mol,maxdisk,maxmem,numproc,probeatoms):
 
 
 
+def CreatePySCFCPJobFile(poltype,TXYZ,mol,probeatoms):
+    """
+    Intent: Counterpoise single point of a dimer with PySCF (use_pyscf),
+    the counterpart of CreatePsi4SPInputFile.
+    Input: Tinker xyz of the dimer (molecule first, probe last), the
+    molecule, the number of probe atoms.
+    Output: The job file for pyscf_driver.py (task "cp"); its log
+    (<dimer>_sp.log) prints "CP Energy =" like the psi4 job.
+    Description: As in the psi4 input, the molecule (first fragment) carries
+    the charge and spin of mol and the probe is neutral and closed shell.
+    The level is espmethod/espbasisset (set by VanDerWaalsOptimization),
+    with iodineespbasisset for iodine.
+    """
+    import pyscf_setup
+    data = readTXYZ(poltype,TXYZ)
+    atoms = data[0];coord = data[1]
+    xyzname=TXYZ.replace('.xyz','_sp_cart.xyz')
+    with open(xyzname,'w') as f:
+        f.write('%d\n\n' % len(atoms))
+        for n in range(len(atoms)):
+            f.write('%3s %14.7f %14.7f %14.7f\n' % (atoms[n],float(coord[n][0]),float(coord[n][1]),float(coord[n][2])))
+    jobname=TXYZ.replace('.xyz','_sp_pyscf.json')
+    pyscf_setup.write_density_job(poltype,jobname,xyzname,None,poltype.espmethod,poltype.espbasisset,
+                                  poltype.iodineespbasisset,mol,mol.GetTotalCharge(),task='cp',
+                                  natoms_a=len(atoms)-probeatoms,charge_b=0,spin_b=0)
+    return jobname
+
+
 def WriteOutCartesianXYZ(poltype,mol,filename):
     """
     Intent:
@@ -1087,6 +1117,8 @@ def GenerateSPInputFiles(poltype,filenamearray,mol,probeatoms):
             qmfilename=filename.replace('.xyz','_sp.com')
             chkfilename=filename.replace('.xyz','_sp.chk')
             TXYZ2COM(poltype,filename,qmfilename,chkfilename,poltype.maxdisk,poltype.maxmem,poltype.numproc,mol,probeatoms)
+        elif poltype.use_pyscf:
+            qmfilename=CreatePySCFCPJobFile(poltype,filename,mol,probeatoms)
         else:
             qmfilename,outputname=CreatePsi4SPInputFile(poltype,filename,mol,poltype.maxdisk,poltype.maxmem,poltype.numproc,probeatoms)
         qmfilenamearray.append(qmfilename)
@@ -1115,6 +1147,12 @@ def ExecuteSPJobs(poltype,qmfilenamearray,prefix):
             outputname=filename.replace('.com','.log')
             executable=poltype.gausexe
             scratchdir=poltype.scrtmpdirgau
+        elif poltype.use_pyscf:
+            import pyscf_setup
+            outputname=filename.replace('_sp_pyscf.json','_sp.log')
+            cmdstr=pyscf_setup.driver_command(os.path.join(os.getcwd(),filename),os.path.join(os.getcwd(),outputname))
+            executable=sys.executable
+            scratchdir=None
         else:
             outputname=filename.replace('.psi4','.log')
             cmdstr=' '.join(['psi4 ',poltype.psi4_args,filename,outputname])
