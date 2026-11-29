@@ -1282,7 +1282,8 @@ class PolarizableTyper():
                 sys.exit(2)
 
             # STEP 8
-            if (not self.which('psi4')):
+            # use_pyscf runs every QM job with PySCF (pyscf_driver.py), psi4 is not called
+            if (not self.use_pyscf) and (not self.which('psi4')):
                 print("ERROR: Cannot find PSI4 executable")
                 sys.exit(2)
              
@@ -3312,9 +3313,12 @@ class PolarizableTyper():
                 rdmolfiles.MolToMolFile(m,'extendedconf.mol')
             mol=self.SetDefaultCoordinatesBabel(mol,indextocoordinates)
             # STEP 18 
-            if not os.path.exists(self.scrtmpdirpsi4):
+            # psi4's scratch directory (PSI_SCRATCH, default /scratch); use_pyscf runs no psi4 jobs
+            if not os.path.exists(self.scrtmpdirpsi4) and not self.use_pyscf:
                 os.mkdir(self.scrtmpdirpsi4)
-            if not os.path.exists(self.scrtmpdirgau):
+            # Gaussian's scratch directory, only needed when Gaussian runs
+            usesgaussian=self.use_gaus or self.use_gausoptonly or self.use_gauPCM or self.use_gau_vdw
+            if not os.path.exists(self.scrtmpdirgau) and usesgaussian:
                 os.mkdir(self.scrtmpdirgau)
 
             molist=self.GenerateListOfMols(mol,indextocoordslist)

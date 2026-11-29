@@ -68,6 +68,42 @@ def log(msg=''):
     print(msg, flush=True)
 
 
+def ensure_dispersion_libraries():
+    """
+    pyscf-dispersion loads its DFT-D3/D4 libraries with
+    numpy.ctypeslib.load_library(name) and no directory; NumPy 2.x requires
+    the directory (TypeError: missing 'loader_path'), and some installs ship
+    the libraries outside the package (e.g. conda-forge simple-dftd3 and
+    dftd4 put libs-dftd3 and libdftd4 in <env>/lib). Wrap load_library so a
+    call without a directory searches the pyscf/dispersion package, then the
+    environment's lib directory. Calls that give a directory are unchanged.
+    """
+    import numpy as np
+    original = np.ctypeslib.load_library
+    if getattr(original, '_poltype_wrapped', False):
+        return
+
+    def load_library(libname, loader_path=None):
+        if loader_path is not None:
+            return original(libname, loader_path)
+        import importlib.util
+        dirs = []
+        spec = importlib.util.find_spec('pyscf')
+        if spec and spec.submodule_search_locations:
+            dirs.append(os.path.join(list(spec.submodule_search_locations)[0], 'dispersion'))
+        dirs.append(os.path.join(sys.prefix, 'lib'))
+        err = None
+        for d in dirs:
+            try:
+                return original(libname, d)
+            except OSError as exc:
+                err = exc
+        raise OSError(f'{libname} not found in {dirs}') from err
+
+    load_library._poltype_wrapped = True
+    np.ctypeslib.load_library = load_library
+
+
 # Functionals Poltype may ask for that PySCF does not provide as such.
 # Gaussian's and Psi4's wB97X-D uses the Chai-Head-Gordon damped dispersion,
 # which PySCF does not implement. wB97X-D3BJ is the closest supported choice;
@@ -776,6 +812,7 @@ def main(jobfile):
     os.chdir(jobdir)
     prefix = os.path.splitext(os.path.basename(jobfile))[0]
 
+    ensure_dispersion_libraries()
     from pyscf import lib
     if job.get('num_threads'):
         lib.num_threads(int(job['num_threads']))

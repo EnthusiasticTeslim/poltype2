@@ -46,7 +46,7 @@ Wu JC, Chattree G, Ren P. Automation of AMOEBA polarizable force field parameter
 * Parameterization Features
     * Molecule fragmenter to speed up QM calculations
     * Parallelized job submission for QM jobs
-    * Psi4/Gaussian quantum package support
+    * Psi4/Gaussian/PySCF (gpu4pyscf) quantum package support
     * QM dimer data generation for vdW fitting
     * Torsion-Torsion coupling
     * Expanded torsion database
@@ -275,8 +275,14 @@ Use Gaussian for vdW dimer single-point energies. Default: `False`.
 #### `use_psi4_geometric_opt`
 Use Psi4's GeomeTRIC engine for optimization. Default: `True`.
 
+#### `use_pyscf`
+Run **every** QM step (optimization, DMA, ESP, torsion scans, vdW dimers, fragmenter bond orders) with PySCF/gpu4pyscf instead of psi4/Gaussian; psi4 is not needed. Cannot be combined with `use_gaus`, `use_gausoptonly` or `use_gauPCM`. See [PySCF backend](README/README_INSTALL.MD#pyscf-backend-use_pyscf) for the environment, the differences from psi4, and the (untested) GPU path. Default: `False`.
+
+#### `pyscf_device`
+Device for `use_pyscf` jobs: `auto` (GPU through gpu4pyscf when available, otherwise CPU), `gpu` (stop if no GPU can be used) or `cpu`. MP2 parts always run on the CPU. Default: `auto`.
+
 #### `dont_use_pyscf`
-Disable the PySCF backend. Default: `False`.
+Without `use_pyscf`, Poltype still uses PySCF for the PCM jobs; this disables that. Default: `False`.
 
 #### `use_qmopt_vdw`
 Use the post-QM-opt geometry (not the AMOEBA-minimized one) when sampling vdW dimers. Default: `False`.

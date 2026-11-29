@@ -1,0 +1,53 @@
+# Environment for running Poltype with the PySCF backend (use_pyscf=True).
+# With use_pyscf every QM job runs through PoltypeModules/pyscf_driver.py,
+# so psi4 is not needed (see README/README_INSTALL.MD, "PySCF backend").
+#
+#   conda env create -f Environments/environment-pyscf.yml
+#
+# Poltype looks for xtb in a conda environment named "xtbenv" next to this
+# one (<envs>/xtbenv/bin/xtb), not on PATH. xtb is installed here, so either
+#   ln -s <envs>/poltype-pyscf <envs>/xtbenv
+# or create a separate xtbenv (README/README_INSTALL.MD).
+#
+# GPU (optional, CUDA only): pip install gpu4pyscf-cuda12x cupy-cuda12x
+# and set pyscf_device=gpu (or leave the default, auto).
+name: poltype-pyscf
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.11
+  # QM backend
+  - pyscf>=2.7
+  - geometric
+  # DFT-D3(BJ)/D4 libraries for the dispersion corrected functionals
+  # (wb97x-d3bj, ...); pyscf_driver.py finds them in <env>/lib
+  - simple-dftd3
+  - dftd4
+  # programs Poltype calls
+  - tinker
+  - gdma
+  - xtb
+  - openbabel
+  # python packages Poltype imports
+  - numpy
+  - scipy
+  - pandas
+  - scikit-learn
+  - matplotlib
+  - networkx
+  # RDKit 2026 rejects some of Poltype's parameter SMARTS while it
+  # assigns charges (AtomValenceException); 2025.09 is the tested version
+  - rdkit>=2024.03,<2026
+  - mdtraj
+  - psutil
+  - pyyaml
+  - tqdm
+  - cairosvg
+  - pip
+  - pip:
+      # python interface to the dispersion libraries above
+      - pyscf-dispersion
+      - pyastronomy
+      - svgutils
+      - fennol

@@ -805,12 +805,14 @@ def GeometryOptimization(poltype,mol,totcharge,suffix='1',loose=False,checkbonds
             
         if Soft == 'PySCF':
 
-            import importlib
-                
-            try:
-                importlib.import_module('pyscf')
+            import importlib.util
+
+            # Only check that it is installed: the PySCF jobs run in pyscf_driver.py,
+            # and importing pyscf here can fail where the driver works (it sets up
+            # the pyscf-dispersion libraries before importing pyscf)
+            if importlib.util.find_spec('pyscf') is not None:
                 poltype.WriteToLog("PySCF is installed.\n")
-            except ImportError:
+            else:
                 msg = "PySCF is not installed.\n Make sure that pyscf (2.7.0 or newer) is installed along with pyscf-dispersion, which supplies the D3BJ correction used by the default functional (pyscf_opt_meth=wb97x-d3bj).\n You can install using: \n        `pip install \"pyscf>=2.7.0\" pyscf-dispersion`"
                 poltype.WriteToLog(msg)
                 raise ImportError(msg)
