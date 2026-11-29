@@ -106,7 +106,7 @@ dependencies:
 * If you must reproduce results generated with the old default, pin `pyscf==2.7.0` and set `pyscf_opt_meth=wb97x_d3` in `poltype.ini`. `wb97x-d3bj` is a different functional, so energies and optimized geometries will not match pre-2.8 `wb97x_d3` output.
 
 ### PySCF backend (`use_pyscf`)
-With `use_pyscf=True` in `poltype.ini`, every QM job runs with PySCF (and gpu4pyscf on a GPU) instead of psi4 or Gaussian, through `PoltypeModules/pyscf_driver.py`. psi4 is then not needed at all.
+With `use_pyscf=True` in `poltype.ini`, every QM job runs with PySCF (and gpu4pyscf on a GPU) instead of psi4 or Gaussian, through `PoltypeModules/pyscf_setup.py`. psi4 is then not needed at all.
 
 **Environment.** `Environments/environment-pyscf.yml` (conda-forge and bioconda) has everything, Tinker included:
 ```shell
@@ -117,7 +117,7 @@ ln -s "$(conda info --base)/envs/poltype-pyscf" "$(conda info --base)/envs/xtben
 ```
 The file was solved and tested on macOS (osx-arm64): a full parameterization of water, and a fragmented one of propanol, ran with no psi4 installed. Check the backend with `python -m unittest tests/test_pyscf_backend.py` (about a minute; it needs `gdma` on `PATH` for the GDMA tests).
 
-* The pip build of `pyscf-dispersion` cannot load its libraries under NumPy 2 (`TypeError: load_library() missing 1 required positional argument: 'loader_path'`), and pyscf 2.15 imports it with `import pyscf`. `pyscf_driver.py` works around this (it finds the conda-forge `simple-dftd3`/`dftd4` libraries in the environment), so Poltype runs, but a plain `import pyscf` in that environment fails. Nothing needs to be patched.
+* The pip build of `pyscf-dispersion` cannot load its libraries under NumPy 2 (`TypeError: load_library() missing 1 required positional argument: 'loader_path'`), and pyscf 2.15 imports it with `import pyscf`. `pyscf_setup.py` works around this (it finds the conda-forge `simple-dftd3`/`dftd4` libraries in the environment), so Poltype runs, but a plain `import pyscf` in that environment fails. Nothing needs to be patched.
 * RDKit is pinned below 2026: RDKit 2026 rejects some of Poltype's parameter SMARTS (`AtomValenceException` in `torsiondatabaseparser`).
 
 **What runs where.** Each step uses the same keywords as with psi4:
@@ -125,7 +125,7 @@ The file was solved and tested on macOS (osx-arm64): a full parameterization of 
 | Step | Level | Notes |
 | --- | --- | --- |
 | Geometry optimization | `optmethod`/`optbasisset` (PCM jobs: `pyscf_opt_meth`) | geomeTRIC; `freq` is skipped with a warning |
-| DMA single point | `dmamethod`/`dmabasisset` | relaxed DF-MP2 density, written to a Gaussian style `.fchk` for GDMA (`pyscf_fchk.py`) |
+| DMA single point | `dmamethod`/`dmabasisset` | relaxed DF-MP2 density, written to a Gaussian style `.fchk` for GDMA (`write_fchk` in `pyscf_setup.py`) |
 | ESP single point | `espmethod`/`espbasisset` | potential evaluated directly on Tinker's grid; reuses the DMA density with `sameleveldmaesp` |
 | Torsion optimizations | `toroptmethod`/`toroptbasisset`, PCM per `toroptpcm` | only for QM `toroptmethod` (the default is xtb) |
 | Torsion single points | `torspmethod`/`torspbasisset`, PCM per `torsppcm` | |

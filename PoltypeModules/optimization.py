@@ -807,7 +807,7 @@ def GeometryOptimization(poltype,mol,totcharge,suffix='1',loose=False,checkbonds
 
             import importlib.util
 
-            # Only check that it is installed: the PySCF jobs run in pyscf_driver.py,
+            # Only check that it is installed: the PySCF jobs run in pyscf_setup.py,
             # and importing pyscf here can fail where the driver works (it sets up
             # the pyscf-dispersion libraries before importing pyscf)
             if importlib.util.find_spec('pyscf') is not None:

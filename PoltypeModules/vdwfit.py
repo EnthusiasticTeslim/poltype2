@@ -1053,7 +1053,7 @@ def CreatePySCFCPJobFile(poltype,TXYZ,mol,probeatoms):
     the counterpart of CreatePsi4SPInputFile.
     Input: Tinker xyz of the dimer (molecule first, probe last), the
     molecule, the number of probe atoms.
-    Output: The job file for pyscf_driver.py (task "cp"); its log
+    Output: The job file for pyscf_setup.py (task "cp"); its log
     (<dimer>_sp.log) prints "CP Energy =" like the psi4 job.
     Description: As in the psi4 input, the molecule (first fragment) carries
     the charge and spin of mol and the probe is neutral and closed shell.

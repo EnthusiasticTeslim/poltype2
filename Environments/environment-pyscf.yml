@@ -1,5 +1,5 @@
 # Environment for running Poltype with the PySCF backend (use_pyscf=True).
-# With use_pyscf every QM job runs through PoltypeModules/pyscf_driver.py,
+# With use_pyscf every QM job runs through PoltypeModules/pyscf_setup.py,
 # so psi4 is not needed (see README/README_INSTALL.MD, "PySCF backend").
 #
 #   conda env create -f Environments/environment-pyscf.yml
@@ -21,7 +21,7 @@ dependencies:
   - pyscf>=2.7
   - geometric
   # DFT-D3(BJ)/D4 libraries for the dispersion corrected functionals
-  # (wb97x-d3bj, ...); pyscf_driver.py finds them in <env>/lib
+  # (wb97x-d3bj, ...); pyscf_setup.py finds them in <env>/lib
   - simple-dftd3
   - dftd4
   # programs Poltype calls

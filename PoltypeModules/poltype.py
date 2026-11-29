@@ -1282,7 +1282,7 @@ class PolarizableTyper():
                 sys.exit(2)
 
             # STEP 8
-            # use_pyscf runs every QM job with PySCF (pyscf_driver.py), psi4 is not called
+            # use_pyscf runs every QM job with PySCF (pyscf_setup.py), psi4 is not called
             if (not self.use_pyscf) and (not self.which('psi4')):
                 print("ERROR: Cannot find PSI4 executable")
                 sys.exit(2)

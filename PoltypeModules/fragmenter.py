@@ -1776,7 +1776,7 @@ def GenerateWBOMatrixPySCF(poltype,molecule,moleculebabel,structfname,charge):
     PySCF (use_pyscf).
     Input: rdkit and openbabel molecules, xyz file of the structure, charge.
     Output: The WBO matrix, the job log.
-    Description: pyscf_driver.py (task "wbo") runs HF/MINIX with exact
+    Description: pyscf_setup.py (task "wbo") runs HF/MINIX with exact
     integrals (MINIX is shipped in PoltypeModules/basis, PySCF has no copy)
     and prints the Wiberg-Lowdin indices in psi4's layout, so
     GrabWBOMatrixPsi4 reads them; iodine gets iodineespbasisset, as in the

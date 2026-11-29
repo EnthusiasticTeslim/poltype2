@@ -1,6 +1,6 @@
 """
-Tests of the PySCF backend (use_pyscf): PoltypeModules/pyscf_driver.py,
-pyscf_fchk.py and the job selection helpers.
+Tests of the PySCF backend (use_pyscf): PoltypeModules/pyscf_setup.py (job
+runner, fchk writer) and the job selection helpers.
 
 The reference numbers come from psi4 1.11 runs of the same inputs (noted
 at each test), so the tests do not need psi4. They need pyscf (and the
@@ -31,8 +31,7 @@ GDMA = shutil.which('gdma') or (os.path.join(os.path.dirname(sys.executable), 'g
 HARTREE2KCAL = 627.5095
 
 if HAVE_PYSCF:
-    import pyscf_driver as drv
-    import pyscf_fchk
+    import pyscf_setup as drv
     drv.ensure_dispersion_libraries()
 
 # Water optimized by psi4 (MP2/6-31G*), Angstrom
@@ -158,7 +157,7 @@ class FchkTests(unittest.TestCase):
         if dm.ndim == 3:
             dm = dm[0] + dm[1]
         path = os.path.join(self.tmp, 't.fchk')
-        pyscf_fchk.write_fchk(path, mol, {'Total SCF Density': dm}, mo_coeff=mf.mo_coeff,
+        drv.write_fchk(path, mol, {'Total SCF Density': dm}, mo_coeff=mf.mo_coeff,
                               mo_energy=mf.mo_energy)
         _, total = run_gdma('t.fchk', 'SCF', self.tmp)
         ref = moments(mol, dm)
@@ -298,7 +297,7 @@ class DriverTests(unittest.TestCase):
             import json
             with open(os.path.join(tmp, 'sp_pyscf.json'), 'w') as f:
                 json.dump(job(task='sp', xyz='w.xyz', method='HF', basis='6-31G*', verbose=3), f)
-            out = subprocess.run([sys.executable, str(MODULES / 'pyscf_driver.py'),
+            out = subprocess.run([sys.executable, str(MODULES / 'pyscf_setup.py'),
                                   os.path.join(tmp, 'sp_pyscf.json')],
                                  capture_output=True, text=True).stdout
         finally:

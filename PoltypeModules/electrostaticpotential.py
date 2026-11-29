@@ -619,7 +619,7 @@ def SPForDMAPySCF(poltype,mol):
     Input: The molecule.
     Output: The DMA log (poltype.logdmafname) and fchk file (poltype.fckdmafname).
     Referenced By: SPForDMA
-    Description: pyscf_driver.py writes the density (the relaxed MP2 density
+    Description: pyscf_setup.py writes the density (the relaxed MP2 density
     for MP2) to a Gaussian style fchk file, which GDMA reads as it reads the
     ones written by formchk or psi4. The log prints the dipole moment the
     way psi4 does, for GrabQMDipoles.
@@ -668,7 +668,7 @@ def SPForESPPySCF(poltype,mol,logoptfname,espgrdfname,espname,comespfname,fckesp
     Output: espname, one potential value (atomic units) per grid point, as
     psi4 writes grid_esp.dat; the ESP log with the dipole moment.
     Referenced By: SPForESP
-    Description: pyscf_driver.py (task "esp") computes the density (the
+    Description: pyscf_setup.py (task "esp") computes the density (the
     relaxed MP2 density for MP2) and evaluates the potential at the grid
     points directly; no cube file or cubegen is involved. With
     sameleveldmaesp the first conformer reuses the density the DMA job
