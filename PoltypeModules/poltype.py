@@ -165,7 +165,9 @@ class PolarizableTyper():
         latestsmallmoleculeprmlib:str=os.path.abspath(os.path.join(os.path.split(__file__)[0] , os.pardir))+'/ParameterFiles/'+'amoeba21.prm'
         boltzmantemp:float=8
         dovdwscan:bool=False
-        vdwprobepathname:str=os.path.abspath(os.path.join(os.path.split(__file__)[0] , os.pardir))+'/Examples/Assets/'
+        # Cartesian xyz probe structures for the vdW dimer scan (vdwfit.readXYZ reads
+        # them as such); Examples/Assets/water.xyz is the Tinker xyz of water
+        vdwprobepathname:str=os.path.abspath(os.path.join(os.path.split(__file__)[0] , os.pardir))+'/Examples/Assets/VdwProbes/'
         vdwprobenames:list=field(default_factory=lambda : ['water'])
         maxtorRMSPDRel:float=.1
         vdwmissingfilename:str='missingvdw.txt'

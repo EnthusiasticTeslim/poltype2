@@ -122,7 +122,11 @@ def write_initial_parameters(sp2aniline, sdffile, txyz):
   lines = open(txyz).readlines()
   coords = []
   if len(lines[0].split()) == 1:
-    os.system(f"sed '1 s/$/ xxx/g' -i {txyz}")
+    # give the header line a title; done in Python because "sed -i" is
+    # GNU only (BSD/macOS sed fails with "sed: -i: No such file or directory")
+    with open(txyz, 'w') as f:
+      f.write(lines[0].rstrip('\n') + ' xxx\n')
+      f.writelines(lines[1:])
   for line in lines[1:]:
     d = line.split()
     coords.append([float(d[2]), float(d[3]), float(d[4])])
